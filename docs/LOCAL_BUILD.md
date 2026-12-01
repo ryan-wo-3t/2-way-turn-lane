@@ -29,7 +29,7 @@ git -C RoadBuilder-CSII checkout 5f4b1ab5d1a5ce4f8d05e4fc89c354f3a1d53485
 dotnet build RoadBuilder-CSII/RoadBuilder/RoadBuilder.csproj -c Release
 ```
 
-The local wrapper discovers the official toolchain through user environment variables and requires exactly one installed RoadBuilder.dll candidate, or an explicit path:
+The local wrapper discovers the official toolchain through saved user environment variables or the current process environment and requires exactly one installed RoadBuilder.dll candidate, or an explicit path:
 
 ```powershell
 ./scripts/Build-Local.ps1

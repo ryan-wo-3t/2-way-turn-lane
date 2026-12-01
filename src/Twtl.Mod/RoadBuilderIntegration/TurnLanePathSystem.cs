@@ -580,47 +580,6 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 atStart ? 0f : 1f)) * (atStart ? -1f : 1f);
             if (math.lengthsq(fromTangent) < 0.5f) return 0;
 
-            // A legal left turn may originate from a different ordinary lane
-            // than the nearest entry source. Match every graph-owning lane on
-            // connected edges that reach this junction from the correct side.
-            var sourceEnds = new HashSet<PathNode>();
-            float2 travel = math.normalizesafe(fromTangent.xz);
-            var connectedEdges = new HashSet<Entity> { edgeEntity };
-            if (EntityManager.HasBuffer<ConnectedEdge>(node))
-                foreach (var connected in EntityManager.GetBuffer<ConnectedEdge>(node, true))
-                    connectedEdges.Add(connected.m_Edge);
-            foreach (Entity approachEdge in connectedEdges)
-            {
-                if (!EntityManager.Exists(approachEdge) ||
-                    !EntityManager.HasBuffer<Game.Net.SubLane>(approachEdge)) continue;
-                var edgeLanes = EntityManager.GetBuffer<Game.Net.SubLane>(approachEdge, true);
-                foreach (var subLane in edgeLanes)
-                {
-                    Entity candidate = subLane.m_SubLane;
-                    if (candidate == centerEntity || !EntityManager.Exists(candidate) ||
-                        !EntityManager.HasComponent<EdgeLane>(candidate) ||
-                        !EntityManager.HasComponent<Lane>(candidate) ||
-                        !EntityManager.HasComponent<Curve>(candidate) ||
-                        !EntityManager.HasComponent<Game.Net.CarLane>(candidate) ||
-                        EntityManager.HasComponent<SlaveLane>(candidate) ||
-                        EntityManager.HasComponent<Deleted>(candidate)) continue;
-                    var approachCar = EntityManager.GetComponentData<Game.Net.CarLane>(candidate);
-                    if ((approachCar.m_Flags & (CarLaneFlags.Twoway | CarLaneFlags.Forbidden |
-                        CarLaneFlags.SideConnection | CarLaneFlags.Roundabout)) != 0) continue;
-                    var approachCurve = EntityManager.GetComponentData<Curve>(candidate).m_Bezier;
-                    float3 end = MathUtils.Position(approachCurve, 1f);
-                    float2 offset = end.xz - from.xz;
-                    float side = travel.x * offset.y - travel.y * offset.x;
-                    if (math.length(offset) > 20f ||
-                        (cityConfiguration.leftHandTraffic ? side < 0.5f : side > -0.5f) ||
-                        math.dot(travel,
-                            math.normalizesafe(MathUtils.Tangent(approachCurve, 1f).xz)) < 0.7f)
-                        continue;
-                    sourceEnds.Add(EntityManager.GetComponentData<Lane>(candidate).m_EndNode);
-                }
-            }
-            if (sourceEnds.Count == 0) return 0;
-
             int count = 0;
             var turns = EntityManager.GetBuffer<Game.Net.SubLane>(node, true);
             var originalTurns = new List<Entity>(turns.Length);
@@ -640,12 +599,24 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     EntityManager.HasComponent<TurnLaneExit>(original) ||
                     EntityManager.HasComponent<Deleted>(original)) continue;
                 var path = EntityManager.GetComponentData<Lane>(original);
-                if (!sourceEnds.Contains(path.m_StartNode)) continue;
+                if (path.m_StartNode.Equals(atStart ? centerPath.m_StartNode : centerPath.m_EndNode))
+                    continue;
                 var car = EntityManager.GetComponentData<Game.Net.CarLane>(original);
                 if (!IsNativeLeftExit(car.m_Flags, cityConfiguration.leftHandTraffic) ||
                     (car.m_BlockageStart == 0 && car.m_BlockageEnd == byte.MaxValue &&
                      !EntityManager.HasComponent<TurnLaneDirectGate>(original))) continue;
                 var originalCurve = EntityManager.GetComponentData<Curve>(original).m_Bezier;
+                // A native permitted turn is the authority for this junction.
+                // Its own start geometry identifies the matching approach even
+                // when Road Builder splits or offsets the ordinary edge lane.
+                float2 approach = math.normalizesafe(MathUtils.Tangent(originalCurve, 0f).xz);
+                float2 travel = math.normalizesafe(fromTangent.xz);
+                float2 offset = MathUtils.Position(originalCurve, 0f).xz - from.xz;
+                float side = travel.x * offset.y - travel.y * offset.x;
+                if (math.length(offset) > 40f ||
+                    (cityConfiguration.leftHandTraffic ? side < 0.5f : side > -0.5f) ||
+                    math.dot(travel, approach) < 0.5f)
+                    continue;
                 float3 to = MathUtils.Position(originalCurve, 1f);
                 float3 toTangent = math.normalizesafe(MathUtils.Tangent(originalCurve, 1f));
                 if (math.distance(from, to) > 60f || math.lengthsq(toTangent) < 0.5f)

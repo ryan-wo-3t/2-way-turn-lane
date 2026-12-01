@@ -11,10 +11,12 @@ $sdk = Get-Command dotnet -ErrorAction SilentlyContinue
 $dotnet = if ($sdk) { $sdk.Source } else { Join-Path $env:ProgramFiles 'dotnet/dotnet.exe' }
 if (!(Test-Path -LiteralPath $dotnet -PathType Leaf)) { throw 'Install .NET SDK 8.' }
 $toolPath = [Environment]::GetEnvironmentVariable('CSII_TOOLPATH', 'User')
+if (!$toolPath) { $toolPath = $env:CSII_TOOLPATH }
 if (!$toolPath -or !(Test-Path -LiteralPath (Join-Path $toolPath 'Mod.props'))) { throw 'Install the official in-game modding toolchain.' }
 if ($Deploy) {
     if (Get-Process Cities2 -ErrorAction SilentlyContinue) { throw 'Close CS2 before replacing the local development mod.' }
     $localMods = [Environment]::GetEnvironmentVariable('CSII_LOCALMODSPATH', 'User')
+    if (!$localMods) { $localMods = $env:CSII_LOCALMODSPATH }
     if (!$localMods -or ![IO.Path]::IsPathRooted($localMods)) { throw 'The official local mods directory must be an absolute path.' }
     $localMods = [IO.Path]::GetFullPath($localMods).TrimEnd('\', '/')
     $deployment = [IO.Path]::GetFullPath((Join-Path $localMods 'TwoWayTurnLane'))
@@ -23,6 +25,7 @@ if ($Deploy) {
 }
 if (!$RoadBuilderAssembly) {
     $modsPath = [Environment]::GetEnvironmentVariable('CSII_PDXMODSPATH', 'User')
+    if (!$modsPath) { $modsPath = $env:CSII_PDXMODSPATH }
     if (!$modsPath) { throw 'Pass -RoadBuilderAssembly with the actual installed or locally built RoadBuilder.dll.' }
     $candidates = @(Get-ChildItem -LiteralPath $modsPath -Filter RoadBuilder.dll -File -Recurse)
     if ($candidates.Count -ne 1) { throw "Found $($candidates.Count) RoadBuilder.dll candidates; pass -RoadBuilderAssembly explicitly." }
