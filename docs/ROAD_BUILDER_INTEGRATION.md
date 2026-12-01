@@ -1,5 +1,7 @@
 # Road Builder integration
 
+> Historical research record. The active Road Builder section, routing adapter, and traffic controller are described in [ARCHITECTURE.md](ARCHITECTURE.md); current gaps are in [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md). Names and options below may refer to removed experiments.
+
 Inspected revision: [5f4b1ab5d1a5ce4f8d05e4fc89c354f3a1d53485](https://github.com/JadHajjar/RoadBuilder-CSII/commit/5f4b1ab5d1a5ce4f8d05e4fc89c354f3a1d53485), project version 0.8.0. No Road Builder code is modified or forked.
 
 ## Confirmed in source

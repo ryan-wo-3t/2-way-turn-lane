@@ -1,51 +1,45 @@
 # Architecture and invariants
 
+This page describes the active code as of 2026-12-01. The original specification is the requirements source; [known limitations](KNOWN_LIMITATIONS.md) distinguish assembly compatibility from demonstrated traffic behavior.
+
 ## Boundaries
 
-`src/Twtl.Core` targets netstandard2.0 and contains no engine types. `src/Twtl.Mod` targets net48 and uses the official CS2 build imports. It has passed the installed CS2 1.6.4f1 and Road Builder 0.8.0.0 C# and Unity IL/Burst build. The mod adapter references the real RoadBuilder.dll with copy-local disabled. The core is packaged as a separate managed dependency. `tests/Twtl.Core.Tests` targets net8.0 and runs as a console process with explicit failure exit status.
+`src/Twtl.Core` is a netstandard2.0 library of engine-independent road validation, turn policy, geometry, reservations, gap advice, and transition calculations. `src/Twtl.Mod` is the net48 CS2 adapter. It references the installed CS2 1.6.4f1 and Road Builder 0.8.0.0 assemblies through the official local build imports. The adapter does not call every core planning class yet. The core's `VALID` result is not a game traffic permission.
 
 ```mermaid
 flowchart LR
-  RB[Road Builder: editing and generation] --> Closed[Opt-in closed research section]
-  Game[Selected game road] --> Read[One-shot read-only inspector]
-  Inputs[Verified physical geometry and route evidence] -. future adapter .-> Core[Independent validation and reservation calculations]
-  Core -. no actuator implemented .-> Native[Native routing and navigation]
+  RB[Road Builder road configuration] --> Prefab[TurnLanePrefabSystem]
+  Prefab --> Lane[Native two-way center lane and asphalt]
+  Lane --> Path[TurnLanePathSystem: route graph and junction gates]
+  Path --> Control[TurnLaneControlSystem: car admission and claims]
+  Native[CS2 navigation and movement] --> Control
+  Control --> Native
 ```
 
-There are no Harmony patches, navigation replacements or overlapping road networks. The research closure writes native `CarLane` blockage intervals and requests path graph updates. The connected V3 prototype also gates node connector lanes whose exact path endpoint matches its center lane, to test whether junction through routing can be excluded. This new gate is compile-verified but has no live path or vehicle result. API auditing uses reflection only to read signatures; a found member never enables a traffic feature.
+No Harmony patch, replacement navigation system, or overlapping road network is used. The production code has no research checkbox or one-shot traffic probe. Old prefab names and the five-lane road ID remain for saved-city compatibility.
 
-## Geometry and validation
+## Road Builder section
 
-Cross-section strips are left-to-right looking along the segment's forward tangent. In RHT, backward ordinary travel is on the left and forward travel on the right; LHT reverses these sides. Shared physical width is one strip, independent of lane count and parity. The nearest ordinary travel lane on each side must have legal access. Continuous medians/barriers in those access corridors are INVALID. Paint is permeable. Tram crossing feasibility is evidence, not inferred from a track name. Crossable tracks remain WARNING until their native connections and conflicts are verified. Outer sidewalks are irrelevant to centre access.
+`TurnLanePrefabSystem` registers one selectable 3 m section. It combines the installed `Invisible Car Twoway Section 3`, a zero-width non-road separator, and visual asphalt cloned from `Car Drive Section 3`. The separator prevents Road Builder from merging the center with a neighboring master lane; the visual asphalt has no `NetPieceLanes`, so it cannot add a second drivable path. The system also registers a five-lane road with two ordinary car lanes on each side, outer sidewalks, zoning, and utility add-ons. Saved IDs remain unchanged.
 
-Configuration VALID means physically eligible based on supplied classification. Runtime validation is separate and unknown evidence blocks admissions. There is no automatic extraction of all physical classifications or an active Road Builder pre-generation callback in this build. Experimental sections remain closed by default; the separate connected V3 road requires an explicit disposable-city opt-in and is not a functional shared turn lane.
+The physical center must have one direct two-way car lane and one path graph edge with both directions. The section's current asphalt does not provide North American yellow solid/broken lines or turn arrows. Surface rendering and graph ownership were observed in Bonham; changed prefab visuals and custom layouts need live rechecking.
 
-Runtime adapters must verify geometry/topology in both directions, turn-only routing, vanilla stopping behaviour, enforced entry control, conflict handling, intersection exclusion and applicable tram conflicts. They must also reconcile actual occupancy. The current core API trusts its caller's evidence and cannot inspect a game road.
+## Eligibility and route graph
 
-## Reservations
+`TurnLanePathSystem` runs after native lane data refresh and before graph modification processing. A center becomes a controlled candidate only when its Road Builder configuration is a plain road with exactly one shared section in the middle, equal numbers of direct `Car Drive Section 3` lanes on both sides, matching lane directions, and optional outer `Sidewalk With Parking 6` sections. The five-lane saved ID receives no exemption from this validation. Other experimental centers are fully blocked in native pathfinding. This is a deliberately narrow compatibility gate, not full physical validation of all Road Builder options.
 
-The prototype is single-threaded and indexes roads and vehicles with dictionaries. A vehicle identity must include entity generation, not merely `Entity.Index`. Road IDs must include world identity, with geometry revisions incremented after edits. Coordinates are shared physical metres, never assumed equivalent to opposing lane curve `t` values.
+For a candidate, the system closes center-to-junction links except native left-turn exits for the city's traffic handedness. If needed, it derives a center exit from an existing legal ordinary left turn, copying that turn's destination and traffic data. It creates a short directed entry from the inner ordinary approach lane to a point in the center roughly 18 m before the permitted junction. It opens the center only with a permitted exit and usable entry. The center is speed-capped to 8.33 m/s and marked `ForbidPassing`.
 
-Each request carries vehicle, corridor, revision, direction, route intent, entry/exit, length, speed, braking capability, arrival, expected clearance and priority. Protected space covers the swept route plus half vehicle length and standstill clearance at both ends, extended by reaction and stopping distance in the direction of travel. Touching intervals conflict. Same-direction conflicts are also denied by this conservative prototype.
+The direct ordinary left-turn connector is closed only when it starts on the entry's exact source lane and native path queries prove a same-destination path through the generated entry, center, and left exit. This preserves other ordinary turns. If the route later disappears, the system reopens only closures carrying its ownership marker. Generated entries and exits are deduplicated or retired after a road rebuild. Their save/load and regeneration behavior remain unverified in a moving city.
 
-The controller reserves **spatial intervals until authoritative clearance**, rather than relying on predicted timing. That reduces concurrency compared with a proven space-time controller but prevents a delayed occupant's reservation from expiring into a head-on collision. Separate opposing portions can be granted simultaneously; the whole road is not locked to one direction. This assumes an eventual adapter can keep admitted vehicles inside the protected envelope and prevent all unreserved entries; neither assumption has been established in the game.
+## Car admission and conflict claims
 
-Batch order is priority descending, estimated arrival ascending, then stable vehicle identity. Duplicate vehicle requests are rejected. ETA is scheduling information, not physical clearance evidence. An admission batch is deterministic for the same inputs; adapters must aggregate simultaneous requests before calling it. Fairness/priority ageing is not implemented.
+`TurnLaneControlSystem` runs after native `CarNavigationSystem` and before `CarMoveSystem`. It reads a car's upcoming `CarNavigationLane` buffer. A center route is eligible only when it uses this mod's directed entry and leaves within 50 m for a native left-junction exit or a building road connection on the left. A car already occupying the entry keeps that proof after the entry drops out of its lookahead. Distant routes wait until the car reaches the 50 m decision zone. Denied approaches receive a zero requested maximum speed through native `CarNavigation`; admitted approaches and cars in the center are capped at 8.33 m/s. The controller does not teleport or change a car's route.
 
-Held requests may expire before entry. Occupied reservations cannot expire solely on predicted time. Route changes or overdue occupancy mark recovery and close new admissions. Authoritative despawn or exit releases space. Edits invalidate admissions and preserve occupied safety holds; actual road deletion removes its records. Re-registration requires drained holds and explicit occupancy reconciliation. Reset clears transient state on load/world change and leaves every road unregistered until reconstructed. A stalled live occupant can therefore retain a bounded safety hold until resolved; no timeout should invent an empty road.
+Claims are stored per physical center entity as intervals in metres, padded by 35 m. Nonoverlapping turns can coexist. Actual center occupants are reconciled each update; an occupant without a usable navigation route holds the whole edge. Claims follow route changes and release after exit or despawn. If updated claims overlap, occupants keep priority and one waiting claim survives. This is a conservative admission layer, not native `LaneOverlap` or `LaneReservation` integration. Physical stopping, opposing traffic, building exits, and actual turn use still need live verification. A denied route is not replanned and may queue.
 
-## Route and merge calculations
+## Lifecycle and performance
 
-Admission requires an explicitly verified roadside turn/property-exit intent, the correct turn side, direction-consistent entry/exit, a valid exit and at most the configured intended distance. Unknown, through and overtaking movements fail closed. These are policy calculations, not changes to the game's pathfinding graph.
+The path system scans all lanes on city load and when junction lanes regenerate; otherwise it reacts to changed lanes. The controller scans car entities each simulation update and uses managed dictionaries. Large-city overhead has not been measured, and this code is not Burst compiled. The current prototype belongs in the disposable Bonham test city until real turns, braking, opposing cars, road edits, and save/load are demonstrated.
 
-Recovery does not eject a valid turning vehicle after 50 m. Invalid or missed turns start exit planning; urgent recovery with no safe exit yields/stops. No teleporting or forced lane change exists.
-
-Gap advice checks three acceleration candidates (bounded yielding, coasting, bounded acceleration). Neighbours use constant-speed prediction. Quadratic separation minima are checked across the whole planning horizon with vehicle lengths and headway, and a preference penalty discourages changing the previous gap. Incomplete neighbourhood observations, changing acceleration and curved geometry require a future adapter's conservative envelope and recheck. The result always has `MayInitiateLaneChange=false`. It cannot safely drive a car by itself. Native collision avoidance must apply after any future requested target speed.
-
-## Intersections, lifecycle and cost
-
-Transition planning excludes the configured end intervals before the shared middle. Start approaches travel backward, end approaches forward, independent of compass orientation. Handedness determines permitted turn side upstream. A forbidden turn gets no approach. Insufficient room closes the research corridor and generates no connections. This computes intervals only; no intersection geometry is generated.
-
-The game adapter has no reservations to persist or traffic state to clean up. It stops its systems on disposal and does not remove live prefabs. Changing the research toggle off does not remove an already registered section; restart to remove it from the picker. Existing research roads are subject to Road Builder's missing-lane rebuild semantics. Uninstall safety is unverified.
-
-No city-wide per-frame vehicle query exists. The one-shot inspector reads a selected segment, capped at 64 lanes and 64 entries per lane-object buffer, then queries `CarCurrentLane` across the world to find active cars on those selected lanes. It logs routes for at most 32 selected-road cars; if none match, it labels up to eight other-road cars as fallback. Counts disclose truncation. Nested public geometry fields are formatted to a bounded depth and the simulation frame is recorded. The reservation prototype scans active reservations within one corridor and allocates during batches/reconciliation. It is not Burst-compatible or a demonstrated production performance solution. No large-city overhead has been measured.
+Build with [LOCAL_BUILD.md](LOCAL_BUILD.md). The official installed-assembly C# build and Unity IL/Burst postprocessing currently pass with zero warnings and errors. A clean build proves API compatibility, not traffic safety or full specification completion.

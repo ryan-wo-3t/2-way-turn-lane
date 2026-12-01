@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased development — 2026-12-01
+
+- Add asphalt to the native shared section without creating another drivable lane.
+- Add short center entries and verified left-junction exits; replace an ordinary left turn only when its exact source has a native graph route through the center.
+- Add route-aware spatial claims, occupancy reconciliation, approach speed control, and conservative handling of conflicting claims.
+- Admit simple symmetric Road Builder layouts and close incompatible saved layouts, including edits to the legacy five-lane road.
+- Compile and postprocess against installed CS2 1.6.4f1 and Road Builder 0.8.0.0 with zero warnings and errors. Actual center turns and opposing-car behavior are still unverified; no public release is ready.
+
 ## Windows continuation — 2026-11-10
 
 - Verify the installed CS2 1.6.4f1 / Road Builder 0.8.0.0 build and official IL/Burst processing.
@@ -15,4 +23,4 @@
 - Add core tests, an offline conflict experiment, CI, source provenance, local build and in-game verification protocols.
 - Preserve the repository's original MIT licence.
 
-Shared-lane driving, actual routing restrictions, opposing logical lanes, vanilla braking integration and generated intersection transitions are not implemented. No release has been published.
+At this foundation revision, shared-lane driving, actual routing restrictions, opposing logical lanes, vanilla braking integration and generated intersection transitions were not implemented. No release has been published.
