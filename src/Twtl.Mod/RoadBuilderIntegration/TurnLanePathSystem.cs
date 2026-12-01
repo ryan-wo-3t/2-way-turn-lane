@@ -582,33 +582,42 @@ namespace Twtl.Mod.RoadBuilderIntegration
 
             // A legal left turn may originate from a different ordinary lane
             // than the nearest entry source. Match every graph-owning lane on
-            // this edge that reaches this junction from the correct side.
+            // connected edges that reach this junction from the correct side.
             var sourceEnds = new HashSet<PathNode>();
             float2 travel = math.normalizesafe(fromTangent.xz);
-            var edgeLanes = EntityManager.GetBuffer<Game.Net.SubLane>(edgeEntity, true);
-            foreach (var subLane in edgeLanes)
+            var connectedEdges = new HashSet<Entity> { edgeEntity };
+            if (EntityManager.HasBuffer<ConnectedEdge>(node))
+                foreach (var connected in EntityManager.GetBuffer<ConnectedEdge>(node, true))
+                    connectedEdges.Add(connected.m_Edge);
+            foreach (Entity approachEdge in connectedEdges)
             {
-                Entity candidate = subLane.m_SubLane;
-                if (candidate == centerEntity || !EntityManager.Exists(candidate) ||
-                    !EntityManager.HasComponent<EdgeLane>(candidate) ||
-                    !EntityManager.HasComponent<Lane>(candidate) ||
-                    !EntityManager.HasComponent<Curve>(candidate) ||
-                    !EntityManager.HasComponent<Game.Net.CarLane>(candidate) ||
-                    EntityManager.HasComponent<SlaveLane>(candidate) ||
-                    EntityManager.HasComponent<Deleted>(candidate)) continue;
-                var approachCar = EntityManager.GetComponentData<Game.Net.CarLane>(candidate);
-                if ((approachCar.m_Flags & (CarLaneFlags.Twoway | CarLaneFlags.Forbidden |
-                    CarLaneFlags.SideConnection | CarLaneFlags.Roundabout)) != 0) continue;
-                var approachCurve = EntityManager.GetComponentData<Curve>(candidate).m_Bezier;
-                float3 end = MathUtils.Position(approachCurve, 1f);
-                float2 offset = end.xz - from.xz;
-                float side = travel.x * offset.y - travel.y * offset.x;
-                if (math.length(offset) > 15f ||
-                    (cityConfiguration.leftHandTraffic ? side < 0.5f : side > -0.5f) ||
-                    math.dot(travel,
-                        math.normalizesafe(MathUtils.Tangent(approachCurve, 1f).xz)) < 0.7f)
-                    continue;
-                sourceEnds.Add(EntityManager.GetComponentData<Lane>(candidate).m_EndNode);
+                if (!EntityManager.Exists(approachEdge) ||
+                    !EntityManager.HasBuffer<Game.Net.SubLane>(approachEdge)) continue;
+                var edgeLanes = EntityManager.GetBuffer<Game.Net.SubLane>(approachEdge, true);
+                foreach (var subLane in edgeLanes)
+                {
+                    Entity candidate = subLane.m_SubLane;
+                    if (candidate == centerEntity || !EntityManager.Exists(candidate) ||
+                        !EntityManager.HasComponent<EdgeLane>(candidate) ||
+                        !EntityManager.HasComponent<Lane>(candidate) ||
+                        !EntityManager.HasComponent<Curve>(candidate) ||
+                        !EntityManager.HasComponent<Game.Net.CarLane>(candidate) ||
+                        EntityManager.HasComponent<SlaveLane>(candidate) ||
+                        EntityManager.HasComponent<Deleted>(candidate)) continue;
+                    var approachCar = EntityManager.GetComponentData<Game.Net.CarLane>(candidate);
+                    if ((approachCar.m_Flags & (CarLaneFlags.Twoway | CarLaneFlags.Forbidden |
+                        CarLaneFlags.SideConnection | CarLaneFlags.Roundabout)) != 0) continue;
+                    var approachCurve = EntityManager.GetComponentData<Curve>(candidate).m_Bezier;
+                    float3 end = MathUtils.Position(approachCurve, 1f);
+                    float2 offset = end.xz - from.xz;
+                    float side = travel.x * offset.y - travel.y * offset.x;
+                    if (math.length(offset) > 20f ||
+                        (cityConfiguration.leftHandTraffic ? side < 0.5f : side > -0.5f) ||
+                        math.dot(travel,
+                            math.normalizesafe(MathUtils.Tangent(approachCurve, 1f).xz)) < 0.7f)
+                        continue;
+                    sourceEnds.Add(EntityManager.GetComponentData<Lane>(candidate).m_EndNode);
+                }
             }
             if (sourceEnds.Count == 0) return 0;
 
