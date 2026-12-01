@@ -573,18 +573,44 @@ namespace Twtl.Mod.RoadBuilderIntegration
             Entity node = atStart ? edge.m_Start : edge.m_End;
             if (!EntityManager.Exists(node) || !EntityManager.HasBuffer<Game.Net.SubLane>(node))
                 return 0;
-            // The destination junction may belong to a short edge. Exit
-            // discovery only needs its approach endpoint; the 30 m minimum
-            // applies to entry construction on the longer approach edge.
-            Entity source = FindInnerApproach(edgeEntity, centerEntity, atStart, 0f);
-            if (source == Entity.Null) return 0;
-            var sourceEnd = EntityManager.GetComponentData<Lane>(source).m_EndNode;
             var centerPath = EntityManager.GetComponentData<Lane>(centerEntity);
             var centerCurve = EntityManager.GetComponentData<Curve>(centerEntity).m_Bezier;
             float3 from = MathUtils.Position(centerCurve, atStart ? 0f : 1f);
             float3 fromTangent = math.normalizesafe(MathUtils.Tangent(centerCurve,
                 atStart ? 0f : 1f)) * (atStart ? -1f : 1f);
             if (math.lengthsq(fromTangent) < 0.5f) return 0;
+
+            // A legal left turn may originate from a different ordinary lane
+            // than the nearest entry source. Match every graph-owning lane on
+            // this edge that reaches this junction from the correct side.
+            var sourceEnds = new HashSet<PathNode>();
+            float2 travel = math.normalizesafe(fromTangent.xz);
+            var edgeLanes = EntityManager.GetBuffer<Game.Net.SubLane>(edgeEntity, true);
+            foreach (var subLane in edgeLanes)
+            {
+                Entity candidate = subLane.m_SubLane;
+                if (candidate == centerEntity || !EntityManager.Exists(candidate) ||
+                    !EntityManager.HasComponent<EdgeLane>(candidate) ||
+                    !EntityManager.HasComponent<Lane>(candidate) ||
+                    !EntityManager.HasComponent<Curve>(candidate) ||
+                    !EntityManager.HasComponent<Game.Net.CarLane>(candidate) ||
+                    EntityManager.HasComponent<SlaveLane>(candidate) ||
+                    EntityManager.HasComponent<Deleted>(candidate)) continue;
+                var approachCar = EntityManager.GetComponentData<Game.Net.CarLane>(candidate);
+                if ((approachCar.m_Flags & (CarLaneFlags.Twoway | CarLaneFlags.Forbidden |
+                    CarLaneFlags.SideConnection | CarLaneFlags.Roundabout)) != 0) continue;
+                var approachCurve = EntityManager.GetComponentData<Curve>(candidate).m_Bezier;
+                float3 end = MathUtils.Position(approachCurve, 1f);
+                float2 offset = end.xz - from.xz;
+                float side = travel.x * offset.y - travel.y * offset.x;
+                if (math.length(offset) > 15f ||
+                    (cityConfiguration.leftHandTraffic ? side < 0.5f : side > -0.5f) ||
+                    math.dot(travel,
+                        math.normalizesafe(MathUtils.Tangent(approachCurve, 1f).xz)) < 0.7f)
+                    continue;
+                sourceEnds.Add(EntityManager.GetComponentData<Lane>(candidate).m_EndNode);
+            }
+            if (sourceEnds.Count == 0) return 0;
 
             int count = 0;
             var turns = EntityManager.GetBuffer<Game.Net.SubLane>(node, true);
@@ -605,7 +631,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     EntityManager.HasComponent<TurnLaneExit>(original) ||
                     EntityManager.HasComponent<Deleted>(original)) continue;
                 var path = EntityManager.GetComponentData<Lane>(original);
-                if (!path.m_StartNode.Equals(sourceEnd)) continue;
+                if (!sourceEnds.Contains(path.m_StartNode)) continue;
                 var car = EntityManager.GetComponentData<Game.Net.CarLane>(original);
                 if (!IsNativeLeftExit(car.m_Flags, cityConfiguration.leftHandTraffic) ||
                     (car.m_BlockageStart == 0 && car.m_BlockageEnd == byte.MaxValue &&
