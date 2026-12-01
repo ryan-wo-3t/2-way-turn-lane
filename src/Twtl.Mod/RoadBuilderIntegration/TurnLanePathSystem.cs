@@ -206,8 +206,9 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         {
                             if (CloseLane(lane)) uncertainPrototypesClosed++;
                             Mod.Log.Warn($"[SAFETY] V3 center {lane} has no verified left-turn junction exit; center path closed " +
-                                $"(start node={gate.StartMatched}, legal={startDiscovery.Legal}, aligned={startDiscovery.Aligned}; " +
-                                $"end node={gate.EndMatched}, legal={endDiscovery.Legal}, aligned={endDiscovery.Aligned}).");
+                                $"(length={EntityManager.GetComponentData<Curve>(lane).m_Length:0.0}; " +
+                                $"start node={gate.StartMatched}, approach={startDiscovery.HasApproach}, legal={startDiscovery.Legal}, aligned={startDiscovery.Aligned}; " +
+                                $"end node={gate.EndMatched}, approach={endDiscovery.HasApproach}, legal={endDiscovery.Legal}, aligned={endDiscovery.Aligned}).");
                         }
                         else
                         {
@@ -575,6 +576,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
             public int Legal;
             public int Aligned;
             public int Created;
+            public bool HasApproach;
         }
 
         private ExitDiscovery EnsureMissingExits(Entity centerEntity, bool atStart)
@@ -587,6 +589,11 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 return discovery;
             var centerPath = EntityManager.GetComponentData<Lane>(centerEntity);
             var centerCurve = EntityManager.GetComponentData<Curve>(centerEntity).m_Bezier;
+            Entity source = FindInnerApproach(edgeEntity, centerEntity, atStart,
+                (float)options.TransitionLength);
+            discovery.HasApproach = source != Entity.Null;
+            if (!discovery.HasApproach) return discovery;
+            PathNode sourceEnd = EntityManager.GetComponentData<Lane>(source).m_EndNode;
             float3 from = MathUtils.Position(centerCurve, atStart ? 0f : 1f);
             float3 fromTangent = math.normalizesafe(MathUtils.Tangent(centerCurve,
                 atStart ? 0f : 1f)) * (atStart ? -1f : 1f);
@@ -626,9 +633,11 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 float2 travel = math.normalizesafe(fromTangent.xz);
                 float2 offset = MathUtils.Position(originalCurve, 0f).xz - from.xz;
                 float side = travel.x * offset.y - travel.y * offset.x;
+                bool sameApproach = path.m_StartNode.Equals(sourceEnd);
                 if (math.length(offset) > 40f ||
-                    (cityConfiguration.leftHandTraffic ? side < 0.5f : side > -0.5f) ||
-                    math.dot(travel, approach) < 0.5f)
+                    (!sameApproach &&
+                     ((cityConfiguration.leftHandTraffic ? side < 0.5f : side > -0.5f) ||
+                      math.dot(travel, approach) < 0.5f)))
                     continue;
                 discovery.Aligned++;
                 float3 to = MathUtils.Position(originalCurve, 1f);
