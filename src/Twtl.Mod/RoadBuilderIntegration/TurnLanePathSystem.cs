@@ -337,6 +337,13 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 car.m_Flags &= ~CarLaneFlags.Forbidden;
                 changed = true;
             }
+            // Entry must use the short directed connector. Do not expose the
+            // shared corridor as an ordinary lane-passing target.
+            if ((car.m_Flags & CarLaneFlags.ForbidPassing) == 0)
+            {
+                car.m_Flags |= CarLaneFlags.ForbidPassing;
+                changed = true;
+            }
             float controlledSpeed = (float)options.SpeedLimit;
             if (car.m_SpeedLimit > controlledSpeed || Math.Abs(car.m_SpeedLimit - 5f) < 0.01f)
             {
