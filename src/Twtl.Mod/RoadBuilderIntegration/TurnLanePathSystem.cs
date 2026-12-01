@@ -96,14 +96,14 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     {
                         var gate = GateJunctionConnections(lane, visitedNodeLanes);
                         gatedJunctions += gate.Closed;
-                        if (!gate.StartMatched || !gate.EndMatched)
+                        if (gate.OpenExits == 0)
                         {
                             if (CloseLane(lane)) uncertainPrototypesClosed++;
-                            Mod.Log.Warn($"[SAFETY] V3 center {lane} lacks a confirmed junction connector at one or both ends; center path closed instead of assuming safe routing.");
+                            Mod.Log.Warn($"[SAFETY] V3 center {lane} has no verified left-turn junction exit; center path closed (start={gate.StartMatched}, end={gate.EndMatched}).");
                         }
                         else
                         {
-                            PrepareControlledLane(lane);
+                            PrepareControlledLane(lane, gate.OpenExits);
                         }
                         continue;
                     }
@@ -163,7 +163,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
             return (flags & desired) != 0 && (flags & excluded) == 0;
         }
 
-        private void PrepareControlledLane(Entity lane)
+        private void PrepareControlledLane(Entity lane, int openExits)
         {
             var car = EntityManager.GetComponentData<Game.Net.CarLane>(lane);
             bool changed = false;
@@ -175,6 +175,16 @@ namespace Twtl.Mod.RoadBuilderIntegration
             if (car.m_SpeedLimit > 5f)
             {
                 car.m_SpeedLimit = 5f;
+                changed = true;
+            }
+            if (openExits > 0 && car.m_BlockageStart == 0 &&
+                car.m_BlockageEnd == byte.MaxValue)
+            {
+                // Prior TWTL versions closed this exact V3 center when one
+                // endpoint had no node connector. An exit at the other end
+                // is sufficient for a turn pocket on this edge.
+                car.m_BlockageStart = byte.MaxValue;
+                car.m_BlockageEnd = 0;
                 changed = true;
             }
             // Clear only the exact middle blockage applied by our previous
@@ -209,6 +219,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
             public int Closed;
             public bool StartMatched;
             public bool EndMatched;
+            public int OpenExits;
         }
 
         internal bool IsDrivablePrototypeCenter(Entity lane)
@@ -275,6 +286,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     IsNativeLeftExit(car.m_Flags, cityConfiguration.leftHandTraffic))
                 {
                     OpenTurnExit(connector);
+                    result.OpenExits++;
                     continue;
                 }
                 if (CloseLane(connector))
