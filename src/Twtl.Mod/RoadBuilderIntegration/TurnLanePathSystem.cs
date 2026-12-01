@@ -188,22 +188,26 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         touchedCenters.Add(lane);
                         var gate = GateJunctionConnections(lane, visitedNodeLanes);
                         gatedJunctions += gate.Closed;
+                        var startDiscovery = default(ExitDiscovery);
+                        var endDiscovery = default(ExitDiscovery);
                         if (!gate.StartTurnExit)
                         {
-                            int added = EnsureMissingExits(lane, true);
-                            gate.StartTurnExit = added > 0;
-                            gate.OpenExits += added;
+                            startDiscovery = EnsureMissingExits(lane, true);
+                            gate.StartTurnExit = startDiscovery.Created > 0;
+                            gate.OpenExits += startDiscovery.Created;
                         }
                         if (!gate.EndTurnExit)
                         {
-                            int added = EnsureMissingExits(lane, false);
-                            gate.EndTurnExit = added > 0;
-                            gate.OpenExits += added;
+                            endDiscovery = EnsureMissingExits(lane, false);
+                            gate.EndTurnExit = endDiscovery.Created > 0;
+                            gate.OpenExits += endDiscovery.Created;
                         }
                         if (gate.OpenExits == 0)
                         {
                             if (CloseLane(lane)) uncertainPrototypesClosed++;
-                            Mod.Log.Warn($"[SAFETY] V3 center {lane} has no verified left-turn junction exit; center path closed (start={gate.StartMatched}, end={gate.EndMatched}).");
+                            Mod.Log.Warn($"[SAFETY] V3 center {lane} has no verified left-turn junction exit; center path closed " +
+                                $"(start node={gate.StartMatched}, legal={startDiscovery.Legal}, aligned={startDiscovery.Aligned}; " +
+                                $"end node={gate.EndMatched}, legal={endDiscovery.Legal}, aligned={endDiscovery.Aligned}).");
                         }
                         else
                         {
@@ -566,19 +570,27 @@ namespace Twtl.Mod.RoadBuilderIntegration
             return true;
         }
 
-        private int EnsureMissingExits(Entity centerEntity, bool atStart)
+        private struct ExitDiscovery
         {
+            public int Legal;
+            public int Aligned;
+            public int Created;
+        }
+
+        private ExitDiscovery EnsureMissingExits(Entity centerEntity, bool atStart)
+        {
+            var discovery = default(ExitDiscovery);
             Entity edgeEntity = EntityManager.GetComponentData<Owner>(centerEntity).m_Owner;
             var edge = EntityManager.GetComponentData<Game.Net.Edge>(edgeEntity);
             Entity node = atStart ? edge.m_Start : edge.m_End;
             if (!EntityManager.Exists(node) || !EntityManager.HasBuffer<Game.Net.SubLane>(node))
-                return 0;
+                return discovery;
             var centerPath = EntityManager.GetComponentData<Lane>(centerEntity);
             var centerCurve = EntityManager.GetComponentData<Curve>(centerEntity).m_Bezier;
             float3 from = MathUtils.Position(centerCurve, atStart ? 0f : 1f);
             float3 fromTangent = math.normalizesafe(MathUtils.Tangent(centerCurve,
                 atStart ? 0f : 1f)) * (atStart ? -1f : 1f);
-            if (math.lengthsq(fromTangent) < 0.5f) return 0;
+            if (math.lengthsq(fromTangent) < 0.5f) return discovery;
 
             int count = 0;
             var turns = EntityManager.GetBuffer<Game.Net.SubLane>(node, true);
@@ -605,6 +617,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 if (!IsNativeLeftExit(car.m_Flags, cityConfiguration.leftHandTraffic) ||
                     (car.m_BlockageStart == 0 && car.m_BlockageEnd == byte.MaxValue &&
                      !EntityManager.HasComponent<TurnLaneDirectGate>(original))) continue;
+                discovery.Legal++;
                 var originalCurve = EntityManager.GetComponentData<Curve>(original).m_Bezier;
                 // A native permitted turn is the authority for this junction.
                 // Its own start geometry identifies the matching approach even
@@ -617,6 +630,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     (cityConfiguration.leftHandTraffic ? side < 0.5f : side > -0.5f) ||
                     math.dot(travel, approach) < 0.5f)
                     continue;
+                discovery.Aligned++;
                 float3 to = MathUtils.Position(originalCurve, 1f);
                 float3 toTangent = math.normalizesafe(MathUtils.Tangent(originalCurve, 1f));
                 if (math.distance(from, to) > 60f || math.lengthsq(toTangent) < 0.5f)
@@ -670,7 +684,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 wantedExits.Add(key);
                 count++;
             }
-            return count;
+            discovery.Created = count;
+            return discovery;
         }
 
         private Entity FindInnerApproach(Entity edge, Entity centerEntity, bool atStart, float approach)
