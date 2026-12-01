@@ -672,6 +672,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     !EntityManager.HasComponent<EdgeLane>(candidate) ||
                     !EntityManager.HasComponent<Game.Net.CarLane>(candidate) ||
                     !EntityManager.HasComponent<Curve>(candidate) ||
+                    EntityManager.HasComponent<SlaveLane>(candidate) ||
                     EntityManager.HasComponent<Deleted>(candidate)) continue;
                 var car = EntityManager.GetComponentData<Game.Net.CarLane>(candidate);
                 if ((car.m_Flags & (CarLaneFlags.Twoway | CarLaneFlags.Forbidden |
@@ -736,6 +737,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     !EntityManager.HasComponent<Game.Net.CarLane>(lane) ||
                     !EntityManager.HasComponent<Lane>(lane) ||
                     !EntityManager.HasComponent<Curve>(lane) ||
+                    EntityManager.HasComponent<SlaveLane>(lane) ||
                     EntityManager.HasComponent<Deleted>(lane)) continue;
                 var car = EntityManager.GetComponentData<Game.Net.CarLane>(lane);
                 if ((car.m_Flags & CarLaneFlags.Twoway) != 0) continue;
