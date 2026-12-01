@@ -360,8 +360,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
             // the vehicle occupies it. Preserve that car's admission while
             // it finishes the short approach.
             if (onEntry || changingToEntry) return true;
-            return RemainingOnLane(current) <= (float)options.UrgentExitDistance ||
-                current.m_ChangeLane != Entity.Null;
+            return RemainingOnLane(current) <= (float)options.UrgentExitDistance;
         }
 
         private float RemainingOnLane(CarCurrentLane current)

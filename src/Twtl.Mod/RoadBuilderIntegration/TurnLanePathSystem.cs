@@ -824,30 +824,9 @@ namespace Twtl.Mod.RoadBuilderIntegration
             PathNode centerEnd = atStart
                 ? EntityManager.GetComponentData<Lane>(centerEntity).m_StartNode
                 : EntityManager.GetComponentData<Lane>(centerEntity).m_EndNode;
-            var sourceCurve = EntityManager.GetComponentData<Curve>(source).m_Bezier;
-            float3 sourceEnd = MathUtils.Position(sourceCurve, 1f);
-            float2 sourceDirection = math.normalizesafe(MathUtils.Tangent(sourceCurve, 1f).xz);
-            var sourceLanes = new List<Entity>();
-            var edgeLanes = EntityManager.GetBuffer<Game.Net.SubLane>(edgeEntity, true);
-            foreach (var edgeLane in edgeLanes)
-            {
-                Entity lane = edgeLane.m_SubLane;
-                if (!EntityManager.Exists(lane) || !EntityManager.HasComponent<EdgeLane>(lane) ||
-                    !EntityManager.HasComponent<Game.Net.CarLane>(lane) ||
-                    !EntityManager.HasComponent<Lane>(lane) ||
-                    !EntityManager.HasComponent<Curve>(lane) ||
-                    EntityManager.HasComponent<SlaveLane>(lane) ||
-                    EntityManager.HasComponent<Deleted>(lane)) continue;
-                var car = EntityManager.GetComponentData<Game.Net.CarLane>(lane);
-                if ((car.m_Flags & CarLaneFlags.Twoway) != 0) continue;
-                var curve = EntityManager.GetComponentData<Curve>(lane).m_Bezier;
-                if (math.distance(MathUtils.Position(curve, 1f), sourceEnd) > 12f ||
-                    math.dot(math.normalizesafe(MathUtils.Tangent(curve, 1f).xz),
-                        sourceDirection) < 0.7f) continue;
-                sourceLanes.Add(lane);
-            }
+            PathNode approachEnd = EntityManager.GetComponentData<Lane>(source).m_EndNode;
             int closed = 0;
-            var routeCache = new Dictionary<(Entity Source, Entity Exit), bool>();
+            var routeCache = new Dictionary<Entity, bool>();
             foreach (Entity node in new[] { junction })
             {
                 if (!EntityManager.Exists(node) || !EntityManager.HasBuffer<Game.Net.SubLane>(node))
@@ -862,15 +841,10 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         !EntityManager.HasComponent<Game.Net.CarLane>(connector) ||
                         EntityManager.HasComponent<Deleted>(connector)) continue;
                     var path = EntityManager.GetComponentData<Lane>(connector);
-                    Entity turnSource = Entity.Null;
-                    foreach (Entity lane in sourceLanes)
-                        if (path.m_StartNode.Equals(
-                            EntityManager.GetComponentData<Lane>(lane).m_EndNode))
-                        {
-                            turnSource = lane;
-                            break;
-                        }
-                    if (turnSource == Entity.Null) continue;
+                    // The controller currently admits only a direct approach
+                    // from this entry's source. Keep other ordinary turns
+                    // available until a preceding lane change is supported.
+                    if (!path.m_StartNode.Equals(approachEnd)) continue;
                     var car = EntityManager.GetComponentData<Game.Net.CarLane>(connector);
                     if (!IsNativeLeftExit(car.m_Flags, cityConfiguration.leftHandTraffic))
                         continue;
@@ -890,11 +864,10 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         if (!IsNativeLeftExit(exitCar.m_Flags, cityConfiguration.leftHandTraffic) ||
                             (exitCar.m_BlockageStart == 0 && exitCar.m_BlockageEnd == byte.MaxValue))
                             continue;
-                        var routeKey = (turnSource, exit);
-                        if (!routeCache.TryGetValue(routeKey, out bool ready))
+                        if (!routeCache.TryGetValue(exit, out bool ready))
                         {
-                            ready = RouteThroughCenter(graph, turnSource, entry, centerEntity, exit);
-                            routeCache.Add(routeKey, ready);
+                            ready = RouteThroughCenter(graph, source, entry, centerEntity, exit);
+                            routeCache.Add(exit, ready);
                         }
                         routed |= ready;
                         if (routed) break;
