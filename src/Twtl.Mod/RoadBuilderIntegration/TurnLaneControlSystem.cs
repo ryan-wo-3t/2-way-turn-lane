@@ -180,6 +180,28 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     laneClaims.Add(new Claim { Vehicle = vehicle, Entered = true, Min = min, Max = max });
                 }
 
+                // A route change or a loaded occupant can make previously
+                // separate claims overlap. Keep physical occupants first;
+                // among waiting cars, retain the earlier claim so one can
+                // advance instead of stopping both indefinitely.
+                foreach (List<Claim> laneClaims in claims.Values)
+                    for (int i = laneClaims.Count - 1; i >= 0; i--)
+                    {
+                        Claim waiting = laneClaims[i];
+                        if (waiting.Entered) continue;
+                        for (int j = 0; j < laneClaims.Count; j++)
+                        {
+                            if (i == j) continue;
+                            Claim other = laneClaims[j];
+                            if ((other.Entered || j < i) &&
+                                waiting.Min <= other.Max && other.Min <= waiting.Max)
+                            {
+                                laneClaims.RemoveAt(i);
+                                break;
+                            }
+                        }
+                    }
+
                 for (int i = 0; i < vehicles.Length; i++)
                 {
                     Entity vehicle = vehicles[i];
