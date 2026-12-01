@@ -1,12 +1,15 @@
 using System;
 using System.Collections.Generic;
+using Colossal.Mathematics;
 using Game;
+using Game.City;
 using Game.Common;
 using Game.Net;
 using Game.Simulation;
 using Game.Vehicles;
 using Unity.Collections;
 using Unity.Entities;
+using Unity.Mathematics;
 
 namespace Twtl.Mod.RoadBuilderIntegration
 {
@@ -27,6 +30,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
         private EntityQuery cars;
         private Entity city;
         private TurnLanePathSystem closure = null!;
+        private CityConfigurationSystem cityConfiguration = null!;
         private readonly Dictionary<Entity, bool> centerCache = new Dictionary<Entity, bool>();
         private readonly Dictionary<Entity, Claim> claims = new Dictionary<Entity, Claim>();
         private readonly Dictionary<Entity, int> occupancy = new Dictionary<Entity, int>();
@@ -37,6 +41,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
         {
             base.OnCreate();
             closure = World.GetOrCreateSystemManaged<TurnLanePathSystem>();
+            cityConfiguration = World.GetOrCreateSystemManaged<CityConfigurationSystem>();
             cars = GetEntityQuery(new EntityQueryDesc
             {
                 All = new[] { ComponentType.ReadOnly<Car>(),
@@ -125,7 +130,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     bool admitted = claims.TryGetValue(center, out Claim claim) && claim.Vehicle == vehicle;
                     if (!admitted && !claims.ContainsKey(center) &&
                         !occupancy.ContainsKey(center) &&
-                        IsRoadsideLeftTurn(navigation, centerIndex, center))
+                        IsLeftTurnExit(navigation, centerIndex, center))
                     {
                         claims[center] = new Claim { Vehicle = vehicle };
                         admitted = true;
@@ -165,7 +170,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
             return false;
         }
 
-        private bool IsRoadsideLeftTurn(DynamicBuffer<CarNavigationLane> navigation,
+        private bool IsLeftTurnExit(DynamicBuffer<CarNavigationLane> navigation,
             int centerIndex, Entity center)
         {
             if (centerIndex < 0 || !EntityManager.HasComponent<Curve>(center)) return false;
@@ -179,14 +184,28 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 {
                     if (travelled <= 0 || travelled > 50 ||
                         !EntityManager.Exists(step.m_Lane) ||
-                        !EntityManager.HasComponent<ConnectionLane>(step.m_Lane) ||
-                        !EntityManager.HasComponent<Owner>(step.m_Lane) ||
-                        (step.m_Flags & Game.Vehicles.CarLaneFlags.TurnLeft) == 0) return false;
+                        !EntityManager.HasComponent<Curve>(step.m_Lane)) return false;
+                    if (EntityManager.HasComponent<NodeLane>(step.m_Lane) &&
+                        EntityManager.HasComponent<Game.Net.CarLane>(step.m_Lane))
+                    {
+                        // Native node lanes carry the actual turn classification.
+                        // Require an exit from this center, not an incoming or
+                        // through connector that happens to touch its endpoint.
+                        var centerPath = EntityManager.GetComponentData<Lane>(center);
+                        var exitPath = EntityManager.GetComponentData<Lane>(step.m_Lane);
+                        var flags = EntityManager.GetComponentData<Game.Net.CarLane>(step.m_Lane).m_Flags;
+                        return (exitPath.m_StartNode.Equals(centerPath.m_StartNode) ||
+                                exitPath.m_StartNode.Equals(centerPath.m_EndNode)) &&
+                            TurnLanePathSystem.IsNativeLeftExit(flags, cityConfiguration.leftHandTraffic);
+                    }
+                    if (!EntityManager.HasComponent<ConnectionLane>(step.m_Lane) ||
+                        !EntityManager.HasComponent<Owner>(step.m_Lane)) return false;
                     var connection = EntityManager.GetComponentData<ConnectionLane>(step.m_Lane);
                     Entity destination = EntityManager.GetComponentData<Owner>(step.m_Lane).m_Owner;
                     return (connection.m_Flags & ConnectionLaneFlags.Road) != 0 &&
                         EntityManager.Exists(destination) &&
-                        EntityManager.HasComponent<Game.Buildings.Building>(destination);
+                        EntityManager.HasComponent<Game.Buildings.Building>(destination) &&
+                        IsLeftOfTravel(center, navigation[i - 1], step, direction);
                 }
                 double delta = step.m_CurvePosition.y - step.m_CurvePosition.x;
                 if (Math.Abs(delta) < 0.0001) return false;
@@ -196,6 +215,22 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 travelled += Math.Abs(delta) * length;
             }
             return false;
+        }
+
+        private bool IsLeftOfTravel(Entity center, CarNavigationLane centerStep,
+            CarNavigationLane exitStep, int direction)
+        {
+            var centerCurve = EntityManager.GetComponentData<Curve>(center).m_Bezier;
+            var exitCurve = EntityManager.GetComponentData<Curve>(exitStep.m_Lane).m_Bezier;
+            float3 origin = MathUtils.Position(centerCurve, centerStep.m_CurvePosition.y);
+            float3 forward = MathUtils.Tangent(centerCurve, centerStep.m_CurvePosition.y) * direction;
+            float3 target = MathUtils.Position(exitCurve, exitStep.m_CurvePosition.y);
+            float2 along = new float2(forward.x, forward.z);
+            float2 aside = new float2(target.x - origin.x, target.z - origin.z);
+            float scale = math.sqrt(math.lengthsq(along) * math.lengthsq(aside));
+            if (scale < 0.01f) return false;
+            float cross = (along.x * aside.y - along.y * aside.x) / scale;
+            return cityConfiguration.leftHandTraffic ? cross < -0.2f : cross > 0.2f;
         }
     }
 }

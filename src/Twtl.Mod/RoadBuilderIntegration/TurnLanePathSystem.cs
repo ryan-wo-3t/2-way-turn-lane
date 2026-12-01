@@ -29,12 +29,14 @@ namespace Twtl.Mod.RoadBuilderIntegration
         private Entity lastCity;
         private bool fullScanPending = true;
         private bool unresolvedCenter;
+        private CityConfigurationSystem cityConfiguration = null!;
         private readonly Dictionary<Entity, bool> unsafeRoadPrefabs = new Dictionary<Entity, bool>();
         private readonly Dictionary<Entity, bool> drivableRoadPrefabs = new Dictionary<Entity, bool>();
 
         protected override void OnCreate()
         {
             base.OnCreate();
+            cityConfiguration = World.GetOrCreateSystemManaged<CityConfigurationSystem>();
             var all = new EntityQueryDesc
             {
                 All = new[] { ComponentType.ReadOnly<Lane>(), ComponentType.ReadOnly<Game.Net.CarLane>(),
@@ -111,7 +113,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 if (closed != 0)
                     Mod.Log.Warn($"[SAFETY] Closed {closed} experimental center lanes to native pathfinding; ordinary lanes remain open. This is not a functional turn lane.");
                 if (gatedJunctions != 0)
-                    Mod.Log.Warn($"[SAFETY] Closed {gatedJunctions} V3 center-to-junction connector lanes. Ordinary lanes remain open; roadside turn access and conflict safety are unverified.");
+                    Mod.Log.Info($"[TURN-LANE] Closed {gatedJunctions} V3 center-to-junction connectors that are not verified left-turn exits.");
                 if (uncertainPrototypesClosed != 0)
                     Mod.Log.Warn($"[SAFETY] Closed {uncertainPrototypesClosed} V3 center lanes because the junction gate could not establish both endpoints.");
                 fullScanPending = unresolvedCenter;
@@ -130,6 +132,35 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 !EntityManager.HasComponent<PathfindUpdated>(lane))
                 EntityManager.AddComponent<PathfindUpdated>(lane);
             return true;
+        }
+
+        private void OpenTurnExit(Entity lane)
+        {
+            var car = EntityManager.GetComponentData<Game.Net.CarLane>(lane);
+            // Earlier TWTL builds fully blocked every center connector. This
+            // exact full interval is the gate we can safely reverse here.
+            if (car.m_BlockageStart != 0 || car.m_BlockageEnd != byte.MaxValue) return;
+            car.m_BlockageStart = byte.MaxValue;
+            car.m_BlockageEnd = 0;
+            EntityManager.SetComponentData(lane, car);
+            if (!EntityManager.HasComponent<Created>(lane) &&
+                !EntityManager.HasComponent<Updated>(lane) &&
+                !EntityManager.HasComponent<PathfindUpdated>(lane))
+                EntityManager.AddComponent<PathfindUpdated>(lane);
+            Mod.Log.Info($"[TURN-LANE] Enabled native left-turn exit {lane} from V3 center.");
+        }
+
+        internal static bool IsNativeLeftExit(CarLaneFlags flags, bool leftHandTraffic)
+        {
+            CarLaneFlags desired = leftHandTraffic
+                ? CarLaneFlags.TurnRight | CarLaneFlags.GentleTurnRight
+                : CarLaneFlags.TurnLeft | CarLaneFlags.GentleTurnLeft;
+            CarLaneFlags excluded = CarLaneFlags.Forward | CarLaneFlags.Roundabout |
+                CarLaneFlags.UTurnLeft | CarLaneFlags.UTurnRight |
+                (leftHandTraffic
+                    ? CarLaneFlags.TurnLeft | CarLaneFlags.GentleTurnLeft
+                    : CarLaneFlags.TurnRight | CarLaneFlags.GentleTurnRight);
+            return (flags & desired) != 0 && (flags & excluded) == 0;
         }
 
         private void PrepareControlledLane(Entity lane)
@@ -238,6 +269,14 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 result.StartMatched |= startMatch;
                 result.EndMatched |= endMatch;
                 if (!visited.Add(connector)) continue;
+                var car = EntityManager.GetComponentData<Game.Net.CarLane>(connector);
+                if ((path.m_StartNode.Equals(center.m_StartNode) ||
+                     path.m_StartNode.Equals(center.m_EndNode)) &&
+                    IsNativeLeftExit(car.m_Flags, cityConfiguration.leftHandTraffic))
+                {
+                    OpenTurnExit(connector);
+                    continue;
+                }
                 if (CloseLane(connector))
                 {
                     result.Closed++;
