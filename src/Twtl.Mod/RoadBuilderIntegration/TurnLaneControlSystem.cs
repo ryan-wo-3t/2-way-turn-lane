@@ -308,7 +308,13 @@ namespace Twtl.Mod.RoadBuilderIntegration
             DynamicBuffer<CarNavigationLane> navigation, int centerIndex, Entity center)
         {
             if (centerIndex < 0 || centerIndex > 2) return false;
-            bool hasEntry = false;
+            bool onEntry = EntityManager.HasComponent<TurnLaneEntry>(current.m_Lane) &&
+                EntityManager.GetComponentData<TurnLaneEntry>(current.m_Lane).Center == center;
+            bool changingToEntry = current.m_ChangeLane != Entity.Null &&
+                EntityManager.HasComponent<TurnLaneEntry>(current.m_ChangeLane) &&
+                EntityManager.GetComponentData<TurnLaneEntry>(current.m_ChangeLane).Center == center &&
+                EntityManager.GetComponentData<TurnLaneEntry>(current.m_ChangeLane).Source == current.m_Lane;
+            bool hasEntry = onEntry || changingToEntry;
             for (int i = 0; i < centerIndex; i++)
             {
                 Entity step = navigation[i].m_Lane;
@@ -322,6 +328,10 @@ namespace Twtl.Mod.RoadBuilderIntegration
             // A car may not enter laterally from an ordinary lane by naming
             // the center as its next lane. Require our short entry connector.
             if (!hasEntry) return false;
+            // Native navigation removes a connector from its lookahead once
+            // the vehicle occupies it. Preserve that car's admission while
+            // it finishes the short approach.
+            if (onEntry || changingToEntry) return true;
             if (!EntityManager.HasComponent<Curve>(current.m_Lane)) return false;
             float remaining = (1f - current.m_CurvePosition.x) *
                 EntityManager.GetComponentData<Curve>(current.m_Lane).m_Length;

@@ -122,6 +122,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     section.m_Pieces[native.m_Pieces.Length + i] = new NetPieceInfo
                     {
                         m_Piece = visual,
+                        m_Offset = surface.m_Offset,
                         m_RequireAll = surface.m_RequireAll,
                         m_RequireAny = surface.m_RequireAny,
                         m_RequireNone = surface.m_RequireNone

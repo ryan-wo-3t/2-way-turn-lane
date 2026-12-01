@@ -9,6 +9,8 @@ using Game.Pathfind;
 using Game.Prefabs;
 using Game.Simulation;
 using RoadBuilder.Domain.Prefabs;
+using RoadBuilder.Domain.Configurations;
+using RoadBuilder.Domain.Enums;
 using RoadBuilder.Utilities;
 using Twtl.Core;
 using Unity.Collections;
@@ -406,9 +408,37 @@ namespace Twtl.Mod.RoadBuilderIntegration
             var roadRef = new PrefabRef(roadPrefabEntity);
             drivable = prefabSystem.TryGetSpecificPrefab<NetGeometryPrefab>(roadRef, out var road) &&
                 road is INetworkBuilderPrefab built &&
-                built.Config?.ID == TurnLanePrefabSystem.DrivableRoadId;
+                (built.Config?.ID == TurnLanePrefabSystem.DrivableRoadId ||
+                 IsSimpleRoadConfig(built.Config));
             if (drivable) drivableRoadPrefabs[roadPrefabEntity] = true;
             return drivable;
+        }
+
+        private static bool IsSimpleRoadConfig(INetworkConfig? config)
+        {
+            if (config?.Category != RoadCategory.Road || config.Lanes == null ||
+                config.Lanes.Count < 3 || config.Lanes.Count % 2 == 0) return false;
+            int center = config.Lanes.Count / 2;
+            if (config.Lanes[center].SectionPrefabName != TurnLanePrefabSystem.PrefabName ||
+                config.Lanes[center].Invert ||
+                !string.IsNullOrEmpty(config.Lanes[center].GroupPrefabName)) return false;
+
+            int left = 0, right = 0;
+            for (int i = 0; i < config.Lanes.Count; i++)
+            {
+                if (i == center) continue;
+                LaneConfig lane = config.Lanes[i];
+                if (!string.IsNullOrEmpty(lane.GroupPrefabName)) return false;
+                if (lane.SectionPrefabName == "Car Drive Section 3")
+                {
+                    if (lane.Invert != (i < center)) return false;
+                    if (i < center) left++;
+                    else right++;
+                }
+                else if (lane.SectionPrefabName != "Sidewalk With Parking 6" ||
+                    (i != 0 && i != config.Lanes.Count - 1)) return false;
+            }
+            return left > 0 && right > 0 && left == right;
         }
 
         private JunctionGateResult GateJunctionConnections(Entity centerEntity, HashSet<Entity> visited)
