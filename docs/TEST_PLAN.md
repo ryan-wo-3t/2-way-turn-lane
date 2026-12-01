@@ -1,5 +1,15 @@
 # Verification plan
 
+> Sections below preserve the research history and contain removed fixtures and old blockers. The active code and current limits are in [ARCHITECTURE.md](ARCHITECTURE.md) and [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md).
+
+## Next integrated Bonham run
+
+1. With CS2 closed, deploy the latest `codex/twtl-foundation` build using `scripts/Build-Local.ps1 -Deploy`. Launch the `2wtl - dev` playset and load the latest Bonham autosave. Do not overwrite the named `TWTL Traffic Test` save.
+2. On the existing TWTL road, confirm the asphalt and one physical center lane. Check that one junction has a verified left exit, its exact inner ordinary left connector is gated, and the other center edge without a legal turn remains closed. Check the mod log for registration, route, safety, and exception messages.
+3. Let traffic run long enough for new paths. Use the road path preview and actual moving cars to establish whether any car enters the center from the generated short connector and completes a legal left turn. A graph path or a car merely crossing the center at a junction is not a pass.
+4. Observe that through, right-turn, roundabout, and overtaking traffic stays out. If two cars approach opposite ends, require a visible stop before overlapping occupancy and eventual progress. A queue, clipping, head-on contact, or an unplanned lateral entry fails the run.
+5. Exit without saving. Report exact observed turns, invalid movements, queues, and log errors. The current build has not passed this live run because Windows denied computer control at the launcher on 2026-12-01.
+
 ## Automated core tests
 
 Run the three README commands. The executable harness has 37 named cases, including four reverse-cubic geometry regressions, a seeded 500-request invariant exercise and 40 combinations of lane counts/handedness. It checks touching boundaries, invalid numbers/settings, ordinary-lane classification, obstructions, paint/trams, unknown/failed runtime evidence, turn intent, LHT/property exits, planned distance, valid-turn recovery, conflict separation, body/braking padding, deterministic ordering, duplicate requests, expiry, route cancellation, occupied safety holds, deletion/reset, stale revisions, transition overlap and predicted acceleration/deceleration/stable gaps.
