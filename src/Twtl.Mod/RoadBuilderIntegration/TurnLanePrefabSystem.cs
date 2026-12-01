@@ -112,10 +112,12 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         as NetPiecePrefab;
                     if (visual == null)
                         throw new InvalidOperationException("Native asphalt piece could not be cloned.");
-                    // The native two-way section already owns the car lane.
-                    // An extra visual piece must never create a second path.
+                    // The native two-way section already owns gameplay. A
+                    // surface clone must not add lanes or inherit props.
                     for (int j = visual.components.Count - 1; j >= 0; j--)
-                        if (visual.components[j] is NetPieceLanes)
+                        if (visual.components[j] is NetPieceLanes ||
+                            visual.components[j] is NetPieceObjects ||
+                            visual.components[j] is PlaceableNetPiece)
                             visual.components.RemoveAt(j);
                     if (!prefabSystem.AddPrefab(visual))
                         throw new InvalidOperationException("PrefabSystem rejected center asphalt.");
