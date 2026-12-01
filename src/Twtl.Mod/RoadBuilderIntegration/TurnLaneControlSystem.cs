@@ -7,6 +7,7 @@ using Game.Common;
 using Game.Net;
 using Game.Simulation;
 using Game.Vehicles;
+using Twtl.Core;
 using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
@@ -17,7 +18,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
     /// Serial admission for the one physical shared lane on each road edge.
     /// Runs after native route selection and before car movement. This uses the
     /// game's own speed command, so denied cars brake through normal movement.
-    /// Only an explicit roadside left turn can receive an admission.
+    /// Only an explicit short left-turn exit can receive an admission.
     /// </summary>
     public partial class TurnLaneControlSystem : GameSystemBase
     {
@@ -30,6 +31,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
         private EntityQuery cars;
         private Entity city;
         private TurnLanePathSystem closure = null!;
+        private readonly TwtlOptions options = new TwtlOptions();
         private CityConfigurationSystem cityConfiguration = null!;
         private readonly Dictionary<Entity, bool> centerCache = new Dictionary<Entity, bool>();
         private readonly Dictionary<Entity, Claim> claims = new Dictionary<Entity, Claim>();
@@ -125,7 +127,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         break;
                     }
                     if (center == Entity.Null ||
-                        (centerIndex > 0 && current.m_ChangeLane != center)) continue;
+                        !CanApproachCenter(current, navigation, centerIndex, center)) continue;
 
                     bool admitted = claims.TryGetValue(center, out Claim claim) && claim.Vehicle == vehicle;
                     if (!admitted && !claims.ContainsKey(center) &&
@@ -139,7 +141,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     var speed = EntityManager.GetComponentData<CarNavigation>(vehicle);
                     // The native move system applies acceleration and braking
                     // limits to this command. Never force a teleport or lane swap.
-                    speed.m_MaxSpeed = admitted ? Math.Min(speed.m_MaxSpeed, 5f) : 0f;
+                    speed.m_MaxSpeed = admitted ? Math.Min(speed.m_MaxSpeed, (float)options.SpeedLimit) : 0f;
                     EntityManager.SetComponentData(vehicle, speed);
                 }
             }
@@ -170,6 +172,29 @@ namespace Twtl.Mod.RoadBuilderIntegration
             return false;
         }
 
+        private bool CanApproachCenter(CarCurrentLane current,
+            DynamicBuffer<CarNavigationLane> navigation, int centerIndex, Entity center)
+        {
+            if (centerIndex < 0 || centerIndex > 2) return false;
+            bool hasEntry = false;
+            for (int i = 0; i < centerIndex; i++)
+            {
+                Entity step = navigation[i].m_Lane;
+                if (step == current.m_Lane) continue;
+                if (!EntityManager.HasComponent<TurnLaneEntry>(step)) return false;
+                var entry = EntityManager.GetComponentData<TurnLaneEntry>(step);
+                if (entry.Center != center ||
+                    (entry.Source != current.m_Lane && current.m_ChangeLane != step)) return false;
+                hasEntry = true;
+            }
+            if (!hasEntry) return centerIndex == 0;
+            if (!EntityManager.HasComponent<Curve>(current.m_Lane)) return false;
+            float remaining = (1f - current.m_CurvePosition.x) *
+                EntityManager.GetComponentData<Curve>(current.m_Lane).m_Length;
+            return remaining <= (float)options.UrgentExitDistance ||
+                current.m_ChangeLane != Entity.Null;
+        }
+
         private bool IsLeftTurnExit(DynamicBuffer<CarNavigationLane> navigation,
             int centerIndex, Entity center)
         {
@@ -182,7 +207,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 var step = navigation[i];
                 if (step.m_Lane != center)
                 {
-                    if (travelled <= 0 || travelled > 50 ||
+                    if (travelled <= 0 || travelled > options.UrgentExitDistance ||
                         !EntityManager.Exists(step.m_Lane) ||
                         !EntityManager.HasComponent<Curve>(step.m_Lane)) return false;
                     if (EntityManager.HasComponent<NodeLane>(step.m_Lane) &&

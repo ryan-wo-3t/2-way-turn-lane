@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Colossal.Mathematics;
 using Game;
 using Game.City;
 using Game.Common;
@@ -12,6 +13,7 @@ using RoadBuilder.Utilities;
 using Twtl.Core;
 using Unity.Collections;
 using Unity.Entities;
+using Unity.Mathematics;
 
 namespace Twtl.Mod.RoadBuilderIntegration
 {
@@ -26,12 +28,54 @@ namespace Twtl.Mod.RoadBuilderIntegration
         private EntityQuery allLanes;
         private EntityQuery changedLanes;
         private EntityQuery changedJunctionLanes;
+        private EntityQuery generatedEntries;
+        private EntityQuery generatedExits;
+        private EntityQuery gatedDirectConnections;
         private Entity lastCity;
         private bool fullScanPending = true;
         private bool unresolvedCenter;
         private CityConfigurationSystem cityConfiguration = null!;
         private readonly Dictionary<Entity, bool> unsafeRoadPrefabs = new Dictionary<Entity, bool>();
         private readonly Dictionary<Entity, bool> drivableRoadPrefabs = new Dictionary<Entity, bool>();
+        private readonly Dictionary<EntryKey, Entity> knownEntries = new Dictionary<EntryKey, Entity>();
+        private readonly Dictionary<ExitKey, Entity> knownExits = new Dictionary<ExitKey, Entity>();
+        private readonly HashSet<EntryKey> wantedEntries = new HashSet<EntryKey>();
+        private readonly HashSet<ExitKey> wantedExits = new HashSet<ExitKey>();
+        private readonly HashSet<Entity> touchedCenters = new HashSet<Entity>();
+        private readonly HashSet<Entity> wantedDirectGates = new HashSet<Entity>();
+        private readonly TwtlOptions options = new TwtlOptions();
+
+        private readonly struct EntryKey : IEquatable<EntryKey>
+        {
+            public readonly Entity Center;
+            public readonly bool AtStart;
+
+            public EntryKey(Entity center, bool atStart)
+            {
+                Center = center;
+                AtStart = atStart;
+            }
+
+            public bool Equals(EntryKey other) => Center == other.Center && AtStart == other.AtStart;
+            public override bool Equals(object obj) => obj is EntryKey other && Equals(other);
+            public override int GetHashCode() => (Center.GetHashCode() * 397) ^ AtStart.GetHashCode();
+        }
+
+        private readonly struct ExitKey : IEquatable<ExitKey>
+        {
+            public readonly Entity Center;
+            public readonly Entity OriginalTurn;
+
+            public ExitKey(Entity center, Entity originalTurn)
+            {
+                Center = center;
+                OriginalTurn = originalTurn;
+            }
+
+            public bool Equals(ExitKey other) => Center == other.Center && OriginalTurn == other.OriginalTurn;
+            public override bool Equals(object obj) => obj is ExitKey other && Equals(other);
+            public override int GetHashCode() => (Center.GetHashCode() * 397) ^ OriginalTurn.GetHashCode();
+        }
 
         protected override void OnCreate()
         {
@@ -58,6 +102,21 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 Any = new[] { ComponentType.ReadOnly<Created>(), ComponentType.ReadOnly<Updated>() },
                 None = all.None
             });
+            generatedEntries = GetEntityQuery(new EntityQueryDesc
+            {
+                All = new[] { ComponentType.ReadOnly<TurnLaneEntry>() },
+                None = new[] { ComponentType.ReadOnly<Deleted>() }
+            });
+            generatedExits = GetEntityQuery(new EntityQueryDesc
+            {
+                All = new[] { ComponentType.ReadOnly<TurnLaneExit>() },
+                None = new[] { ComponentType.ReadOnly<Deleted>() }
+            });
+            gatedDirectConnections = GetEntityQuery(new EntityQueryDesc
+            {
+                All = new[] { ComponentType.ReadOnly<TurnLaneDirectGate>() },
+                None = new[] { ComponentType.ReadOnly<Deleted>() }
+            });
         }
 
         protected override void OnUpdate()
@@ -78,7 +137,34 @@ namespace Twtl.Mod.RoadBuilderIntegration
             bool junctionChanged = !changedJunctionLanes.IsEmptyIgnoreFilter;
             if (!fullScanPending && changedLanes.IsEmptyIgnoreFilter && !junctionChanged) return;
 
-            EntityQuery query = fullScanPending || junctionChanged ? allLanes : changedLanes;
+            bool scannedAll = fullScanPending || junctionChanged;
+            EntityQuery query = scannedAll ? allLanes : changedLanes;
+            knownEntries.Clear();
+            knownExits.Clear();
+            wantedEntries.Clear();
+            wantedExits.Clear();
+            touchedCenters.Clear();
+            wantedDirectGates.Clear();
+            using (var entries = generatedEntries.ToEntityArray(Allocator.Temp))
+            {
+                foreach (Entity entry in entries)
+                {
+                    var data = EntityManager.GetComponentData<TurnLaneEntry>(entry);
+                    var key = new EntryKey(data.Center, data.AtStart);
+                    if (!knownEntries.ContainsKey(key)) knownEntries.Add(key, entry);
+                    else RetireEntry(entry, data.Edge);
+                }
+            }
+            using (var exits = generatedExits.ToEntityArray(Allocator.Temp))
+            {
+                foreach (Entity exit in exits)
+                {
+                    var data = EntityManager.GetComponentData<TurnLaneExit>(exit);
+                    var key = new ExitKey(data.Center, data.OriginalTurn);
+                    if (!knownExits.ContainsKey(key)) knownExits.Add(key, exit);
+                    else RetireEntry(exit, data.Node);
+                }
+            }
             using (var lanes = query.ToEntityArray(Allocator.Temp))
             {
                 if (fullScanPending && lanes.Length == 0) return;
@@ -87,6 +173,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 unresolvedCenter = false;
                 int closed = 0;
                 int gatedJunctions = 0;
+                int gatedDirectTurns = 0;
                 int uncertainPrototypesClosed = 0;
                 var visitedNodeLanes = new HashSet<Entity>();
                 for (int i = 0; i < lanes.Length; i++)
@@ -94,8 +181,21 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     Entity lane = lanes[i];
                     if (IsDrivablePrototypeCenter(lane))
                     {
+                        touchedCenters.Add(lane);
                         var gate = GateJunctionConnections(lane, visitedNodeLanes);
                         gatedJunctions += gate.Closed;
+                        if (!gate.StartTurnExit)
+                        {
+                            int added = EnsureMissingExits(lane, true);
+                            gate.StartTurnExit = added > 0;
+                            gate.OpenExits += added;
+                        }
+                        if (!gate.EndTurnExit)
+                        {
+                            int added = EnsureMissingExits(lane, false);
+                            gate.EndTurnExit = added > 0;
+                            gate.OpenExits += added;
+                        }
                         if (gate.OpenExits == 0)
                         {
                             if (CloseLane(lane)) uncertainPrototypesClosed++;
@@ -103,7 +203,17 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         }
                         else
                         {
+                            bool bothEnds = gate.StartTurnExit && gate.EndTurnExit;
+                            bool startReady = gate.StartTurnExit && EnsureEntry(lane, true, bothEnds);
+                            bool endReady = gate.EndTurnExit && EnsureEntry(lane, false, bothEnds);
+                            if (!startReady && !endReady)
+                            {
+                                if (CloseLane(lane)) uncertainPrototypesClosed++;
+                                continue;
+                            }
                             PrepareControlledLane(lane, gate.OpenExits);
+                            if (startReady) gatedDirectTurns += GateDirectLeftTurns(lane, true);
+                            if (endReady) gatedDirectTurns += GateDirectLeftTurns(lane, false);
                         }
                         continue;
                     }
@@ -114,9 +224,41 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     Mod.Log.Warn($"[SAFETY] Closed {closed} experimental center lanes to native pathfinding; ordinary lanes remain open. This is not a functional turn lane.");
                 if (gatedJunctions != 0)
                     Mod.Log.Info($"[TURN-LANE] Closed {gatedJunctions} V3 center-to-junction connectors that are not verified left-turn exits.");
+                if (gatedDirectTurns != 0)
+                    Mod.Log.Info($"[TURN-LANE] Routed {gatedDirectTurns} ordinary-lane left-turn connectors through the short center approach.");
                 if (uncertainPrototypesClosed != 0)
-                    Mod.Log.Warn($"[SAFETY] Closed {uncertainPrototypesClosed} V3 center lanes because the junction gate could not establish both endpoints.");
+                    Mod.Log.Warn($"[SAFETY] Closed {uncertainPrototypesClosed} V3 center lanes without a complete permitted turn and entry.");
                 fullScanPending = unresolvedCenter;
+            }
+            foreach (var pair in knownEntries)
+                if ((scannedAll || touchedCenters.Contains(pair.Key.Center)) &&
+                    !wantedEntries.Contains(pair.Key) && EntityManager.Exists(pair.Value))
+                {
+                    var data = EntityManager.GetComponentData<TurnLaneEntry>(pair.Value);
+                    RetireEntry(pair.Value, data.Edge);
+                }
+            foreach (var pair in knownExits)
+                if ((scannedAll || touchedCenters.Contains(pair.Key.Center)) &&
+                    !wantedExits.Contains(pair.Key) && EntityManager.Exists(pair.Value))
+                {
+                    var data = EntityManager.GetComponentData<TurnLaneExit>(pair.Value);
+                    RetireEntry(pair.Value, data.Node);
+                }
+            // A rebuilt or removed approach must give its original junction
+            // turns back. Only reverse gates that this mod explicitly owns.
+            using (var gates = gatedDirectConnections.ToEntityArray(Allocator.Temp))
+            {
+                foreach (Entity connector in gates)
+                {
+                    var gate = EntityManager.GetComponentData<TurnLaneDirectGate>(connector);
+                    if ((scannedAll || touchedCenters.Contains(gate.Center)) &&
+                        !wantedDirectGates.Contains(connector))
+                    {
+                        if (EntityManager.HasComponent<Game.Net.CarLane>(connector))
+                            ReopenLane(connector);
+                        EntityManager.RemoveComponent<TurnLaneDirectGate>(connector);
+                    }
+                }
             }
         }
 
@@ -136,10 +278,16 @@ namespace Twtl.Mod.RoadBuilderIntegration
 
         private void OpenTurnExit(Entity lane)
         {
+            if (ReopenLane(lane))
+                Mod.Log.Info($"[TURN-LANE] Enabled native left-turn exit {lane} from V3 center.");
+        }
+
+        private bool ReopenLane(Entity lane)
+        {
             var car = EntityManager.GetComponentData<Game.Net.CarLane>(lane);
             // Earlier TWTL builds fully blocked every center connector. This
             // exact full interval is the gate we can safely reverse here.
-            if (car.m_BlockageStart != 0 || car.m_BlockageEnd != byte.MaxValue) return;
+            if (car.m_BlockageStart != 0 || car.m_BlockageEnd != byte.MaxValue) return false;
             car.m_BlockageStart = byte.MaxValue;
             car.m_BlockageEnd = 0;
             EntityManager.SetComponentData(lane, car);
@@ -147,7 +295,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 !EntityManager.HasComponent<Updated>(lane) &&
                 !EntityManager.HasComponent<PathfindUpdated>(lane))
                 EntityManager.AddComponent<PathfindUpdated>(lane);
-            Mod.Log.Info($"[TURN-LANE] Enabled native left-turn exit {lane} from V3 center.");
+            return true;
         }
 
         internal static bool IsNativeLeftExit(CarLaneFlags flags, bool leftHandTraffic)
@@ -172,9 +320,10 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 car.m_Flags &= ~CarLaneFlags.Forbidden;
                 changed = true;
             }
-            if (car.m_SpeedLimit > 5f)
+            float controlledSpeed = (float)options.SpeedLimit;
+            if (car.m_SpeedLimit > controlledSpeed || Math.Abs(car.m_SpeedLimit - 5f) < 0.01f)
             {
-                car.m_SpeedLimit = 5f;
+                car.m_SpeedLimit = controlledSpeed;
                 changed = true;
             }
             if (openExits > 0 && car.m_BlockageStart == 0 &&
@@ -220,6 +369,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
             public bool StartMatched;
             public bool EndMatched;
             public int OpenExits;
+            public bool StartTurnExit;
+            public bool EndTurnExit;
         }
 
         internal bool IsDrivablePrototypeCenter(Entity lane)
@@ -269,6 +420,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     !EntityManager.HasComponent<NodeLane>(connector) ||
                     !EntityManager.HasComponent<Lane>(connector) ||
                     !EntityManager.HasComponent<Game.Net.CarLane>(connector) ||
+                    EntityManager.HasComponent<TurnLaneExit>(connector) ||
                     EntityManager.HasComponent<Deleted>(connector) ||
                     EntityManager.HasComponent<Game.Tools.Temp>(connector)) continue;
                 var path = EntityManager.GetComponentData<Lane>(connector);
@@ -287,6 +439,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 {
                     OpenTurnExit(connector);
                     result.OpenExits++;
+                    result.StartTurnExit |= path.m_StartNode.Equals(center.m_StartNode);
+                    result.EndTurnExit |= path.m_StartNode.Equals(center.m_EndNode);
                     continue;
                 }
                 if (CloseLane(connector))
@@ -295,6 +449,335 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     Mod.Log.Info($"[JUNCTION-GATE] node={node} connector={connector}; native full blockage at a V3 center endpoint.");
                 }
             }
+        }
+
+        private bool EnsureEntry(Entity centerEntity, bool atStart, bool bothEnds)
+        {
+            var centerCurve = EntityManager.GetComponentData<Curve>(centerEntity);
+            float approach = (float)options.TransitionLength;
+            if (centerCurve.m_Length < (bothEnds ? 2f * approach + 10f : approach + 15f))
+                return false;
+            Entity edge = EntityManager.GetComponentData<Owner>(centerEntity).m_Owner;
+            Entity source = FindInnerApproach(edge, centerEntity, atStart, approach);
+            if (source == Entity.Null) return false;
+
+            var sourceCurve = EntityManager.GetComponentData<Curve>(source);
+            float sourcePosition = math.clamp(1f - approach / sourceCurve.m_Length, 0.05f, 0.95f);
+            float centerPosition = atStart
+                ? 0.6f * approach / centerCurve.m_Length
+                : 1f - 0.6f * approach / centerCurve.m_Length;
+            float3 from = MathUtils.Position(sourceCurve.m_Bezier, sourcePosition);
+            float3 to = MathUtils.Position(centerCurve.m_Bezier, centerPosition);
+            float3 fromTangent = math.normalizesafe(MathUtils.Tangent(sourceCurve.m_Bezier, sourcePosition));
+            float3 toTangent = math.normalizesafe(MathUtils.Tangent(centerCurve.m_Bezier, centerPosition)) *
+                (atStart ? -1f : 1f);
+            if (math.lengthsq(fromTangent) < 0.5f || math.lengthsq(toTangent) < 0.5f ||
+                math.distance(from, to) > 25f) return false;
+
+            var centerPath = EntityManager.GetComponentData<Lane>(centerEntity);
+            var sourcePath = EntityManager.GetComponentData<Lane>(source);
+            var curve = new Curve
+            {
+                m_Bezier = NetUtils.FitCurve(from, fromTangent, -toTangent, to)
+            };
+            curve.m_Length = MathUtils.Length(curve.m_Bezier);
+            if (curve.m_Length < 5f || curve.m_Length > 35f) return false;
+
+            var key = new EntryKey(centerEntity, atStart);
+            if (!knownEntries.TryGetValue(key, out Entity entry) ||
+                !EntityManager.Exists(entry) || EntityManager.HasComponent<Deleted>(entry))
+            {
+                var prefab = EntityManager.GetComponentData<PrefabRef>(centerEntity);
+                entry = EntityManager.CreateEntity();
+                EntityManager.AddComponentData(entry, prefab);
+                EntityManager.AddComponentData(entry, new Owner { m_Owner = edge });
+                EntityManager.AddComponentData(entry, default(NodeLane));
+                EntityManager.AddComponent<Created>(entry);
+                EntityManager.AddComponentData(entry, default(Lane));
+                EntityManager.AddComponentData(entry, default(Curve));
+                EntityManager.AddComponentData(entry, default(Game.Net.CarLane));
+                EntityManager.AddComponentData(entry, new TurnLaneEntry
+                {
+                    Center = centerEntity,
+                    Source = source,
+                    Edge = edge,
+                    AtStart = atStart
+                });
+                knownEntries[key] = entry;
+                Mod.Log.Info($"[TURN-LANE] Created {approach:0} m entry {entry}: {source} -> {centerEntity} ({(atStart ? "start" : "end")}).");
+            }
+            else
+            {
+                var old = EntityManager.GetComponentData<TurnLaneEntry>(entry);
+                if (old.Edge != edge) RemoveFromSubLanes(old.Edge, entry);
+                EntityManager.SetComponentData(entry, new TurnLaneEntry
+                {
+                    Center = centerEntity,
+                    Source = source,
+                    Edge = edge,
+                    AtStart = atStart
+                });
+            }
+
+            EntityManager.SetComponentData(entry, new Lane
+            {
+                m_StartNode = new PathNode(sourcePath.m_MiddleNode, sourcePosition),
+                m_MiddleNode = new PathNode(entry, (ushort)0),
+                m_EndNode = new PathNode(centerPath.m_MiddleNode, centerPosition)
+            });
+            EntityManager.SetComponentData(entry, curve);
+            var car = EntityManager.GetComponentData<Game.Net.CarLane>(entry);
+            car.m_Flags = CarLaneFlags.ForbidPassing | CarLaneFlags.Unsafe |
+                (cityConfiguration.leftHandTraffic ? CarLaneFlags.TurnRight : CarLaneFlags.TurnLeft);
+            car.m_SpeedLimit = (float)options.SpeedLimit;
+            car.m_DefaultSpeedLimit = (float)options.SpeedLimit;
+            car.m_BlockageStart = byte.MaxValue;
+            car.m_BlockageEnd = 0;
+            car.m_CarriagewayGroup = EntityManager.GetComponentData<Game.Net.CarLane>(source)
+                .m_CarriagewayGroup;
+            EntityManager.SetComponentData(entry, car);
+            var connection = new LaneConnection
+            {
+                m_StartLane = source,
+                m_StartPosition = sourcePosition,
+                m_EndLane = centerEntity,
+                m_EndPosition = centerPosition
+            };
+            if (EntityManager.HasComponent<LaneConnection>(entry))
+                EntityManager.SetComponentData(entry, connection);
+            else EntityManager.AddComponentData(entry, connection);
+            if (!EntityManager.HasComponent<Created>(entry) &&
+                !EntityManager.HasComponent<Updated>(entry) &&
+                !EntityManager.HasComponent<PathfindUpdated>(entry))
+                EntityManager.AddComponent<PathfindUpdated>(entry);
+            EnsureSubLane(edge, entry);
+            wantedEntries.Add(key);
+            return true;
+        }
+
+        private int EnsureMissingExits(Entity centerEntity, bool atStart)
+        {
+            Entity edgeEntity = EntityManager.GetComponentData<Owner>(centerEntity).m_Owner;
+            var edge = EntityManager.GetComponentData<Game.Net.Edge>(edgeEntity);
+            Entity node = atStart ? edge.m_Start : edge.m_End;
+            if (!EntityManager.Exists(node) || !EntityManager.HasBuffer<Game.Net.SubLane>(node))
+                return 0;
+            Entity source = FindInnerApproach(edgeEntity, centerEntity, atStart,
+                (float)options.TransitionLength);
+            if (source == Entity.Null) return 0;
+            var sourceEnd = EntityManager.GetComponentData<Lane>(source).m_EndNode;
+            var centerPath = EntityManager.GetComponentData<Lane>(centerEntity);
+            var centerCurve = EntityManager.GetComponentData<Curve>(centerEntity).m_Bezier;
+            float3 from = MathUtils.Position(centerCurve, atStart ? 0f : 1f);
+            float3 fromTangent = math.normalizesafe(MathUtils.Tangent(centerCurve,
+                atStart ? 0f : 1f)) * (atStart ? -1f : 1f);
+            if (math.lengthsq(fromTangent) < 0.5f) return 0;
+
+            int count = 0;
+            var turns = EntityManager.GetBuffer<Game.Net.SubLane>(node, true);
+            var originalTurns = new List<Entity>(turns.Length);
+            for (int i = 0; i < turns.Length; i++)
+                originalTurns.Add(turns[i].m_SubLane);
+            // Copy the existing permitted turn's destination, priority and
+            // curve end. This retains the native junction's traffic rules.
+            for (int i = 0; i < originalTurns.Count; i++)
+            {
+                Entity original = originalTurns[i];
+                if (!EntityManager.Exists(original) ||
+                    !EntityManager.HasComponent<NodeLane>(original) ||
+                    !EntityManager.HasComponent<Lane>(original) ||
+                    !EntityManager.HasComponent<Curve>(original) ||
+                    !EntityManager.HasComponent<Game.Net.CarLane>(original) ||
+                    !EntityManager.HasComponent<PrefabRef>(original) ||
+                    EntityManager.HasComponent<TurnLaneExit>(original) ||
+                    EntityManager.HasComponent<Deleted>(original)) continue;
+                var path = EntityManager.GetComponentData<Lane>(original);
+                if (!path.m_StartNode.Equals(sourceEnd)) continue;
+                var car = EntityManager.GetComponentData<Game.Net.CarLane>(original);
+                if (!IsNativeLeftExit(car.m_Flags, cityConfiguration.leftHandTraffic) ||
+                    (car.m_BlockageStart == 0 && car.m_BlockageEnd == byte.MaxValue &&
+                     !EntityManager.HasComponent<TurnLaneDirectGate>(original))) continue;
+                var originalCurve = EntityManager.GetComponentData<Curve>(original).m_Bezier;
+                float3 to = MathUtils.Position(originalCurve, 1f);
+                float3 toTangent = math.normalizesafe(MathUtils.Tangent(originalCurve, 1f));
+                if (math.distance(from, to) > 60f || math.lengthsq(toTangent) < 0.5f)
+                    continue;
+                var curve = new Curve
+                {
+                    m_Bezier = NetUtils.FitCurve(from, fromTangent, -toTangent, to)
+                };
+                curve.m_Length = MathUtils.Length(curve.m_Bezier);
+                if (curve.m_Length < 5f || curve.m_Length > 80f) continue;
+
+                var key = new ExitKey(centerEntity, original);
+                if (!knownExits.TryGetValue(key, out Entity exit) ||
+                    !EntityManager.Exists(exit) || EntityManager.HasComponent<Deleted>(exit))
+                {
+                    exit = EntityManager.CreateEntity();
+                    EntityManager.AddComponentData(exit,
+                        EntityManager.GetComponentData<PrefabRef>(original));
+                    EntityManager.AddComponentData(exit, new Owner { m_Owner = node });
+                    EntityManager.AddComponentData(exit, default(NodeLane));
+                    EntityManager.AddComponentData(exit, default(Lane));
+                    EntityManager.AddComponentData(exit, default(Curve));
+                    EntityManager.AddComponentData(exit, default(Game.Net.CarLane));
+                    EntityManager.AddComponentData(exit, new TurnLaneExit
+                    {
+                        Center = centerEntity,
+                        OriginalTurn = original,
+                        Node = node
+                    });
+                    EntityManager.AddComponent<Created>(exit);
+                    knownExits[key] = exit;
+                    Mod.Log.Info($"[TURN-LANE] Created center left exit {exit} following {original} at {node}.");
+                }
+                EntityManager.SetComponentData(exit, new Lane
+                {
+                    m_StartNode = atStart ? centerPath.m_StartNode : centerPath.m_EndNode,
+                    m_MiddleNode = new PathNode(exit, (ushort)0),
+                    m_EndNode = path.m_EndNode
+                });
+                EntityManager.SetComponentData(exit, curve);
+                car.m_BlockageStart = byte.MaxValue;
+                car.m_BlockageEnd = 0;
+                car.m_SpeedLimit = math.min(car.m_SpeedLimit, (float)options.SpeedLimit);
+                EntityManager.SetComponentData(exit, car);
+                if (!EntityManager.HasComponent<Created>(exit) &&
+                    !EntityManager.HasComponent<Updated>(exit) &&
+                    !EntityManager.HasComponent<PathfindUpdated>(exit))
+                    EntityManager.AddComponent<PathfindUpdated>(exit);
+                EnsureSubLane(node, exit);
+                wantedExits.Add(key);
+                count++;
+            }
+            return count;
+        }
+
+        private Entity FindInnerApproach(Entity edge, Entity centerEntity, bool atStart, float approach)
+        {
+            if (!EntityManager.Exists(edge) || !EntityManager.HasBuffer<Game.Net.SubLane>(edge))
+                return Entity.Null;
+            var centerCurve = EntityManager.GetComponentData<Curve>(centerEntity);
+            float3 junction = MathUtils.Position(centerCurve.m_Bezier, atStart ? 0f : 1f);
+            float3 forward = MathUtils.Tangent(centerCurve.m_Bezier, atStart ? 0f : 1f) *
+                (atStart ? -1f : 1f);
+            float2 travel = math.normalizesafe(new float2(forward.x, forward.z));
+            float best = 7f;
+            Entity bestLane = Entity.Null;
+            var lanes = EntityManager.GetBuffer<Game.Net.SubLane>(edge, true);
+            foreach (var subLane in lanes)
+            {
+                Entity candidate = subLane.m_SubLane;
+                if (candidate == centerEntity || !EntityManager.Exists(candidate) ||
+                    !EntityManager.HasComponent<EdgeLane>(candidate) ||
+                    !EntityManager.HasComponent<Game.Net.CarLane>(candidate) ||
+                    !EntityManager.HasComponent<Curve>(candidate) ||
+                    EntityManager.HasComponent<Deleted>(candidate)) continue;
+                var car = EntityManager.GetComponentData<Game.Net.CarLane>(candidate);
+                if ((car.m_Flags & (CarLaneFlags.Twoway | CarLaneFlags.Forbidden |
+                    CarLaneFlags.SideConnection | CarLaneFlags.Roundabout)) != 0) continue;
+                var curve = EntityManager.GetComponentData<Curve>(candidate);
+                if (curve.m_Length < approach + 15f) continue;
+                float3 end = MathUtils.Position(curve.m_Bezier, 1f);
+                float2 offset = new float2(end.x - junction.x, end.z - junction.z);
+                float side = travel.x * offset.y - travel.y * offset.x;
+                if (cityConfiguration.leftHandTraffic ? side < 0.5f : side > -0.5f)
+                    continue;
+                float2 tangent = math.normalizesafe(MathUtils.Tangent(curve.m_Bezier, 1f).xz);
+                if (math.dot(travel, tangent) < 0.7f) continue;
+                float distance = math.length(offset);
+                if (distance >= best) continue;
+                best = distance;
+                bestLane = candidate;
+            }
+            return bestLane;
+        }
+
+        private void EnsureSubLane(Entity edge, Entity entry)
+        {
+            var lanes = EntityManager.GetBuffer<Game.Net.SubLane>(edge);
+            for (int i = 0; i < lanes.Length; i++)
+                if (lanes[i].m_SubLane == entry) return;
+            lanes.Add(new Game.Net.SubLane { m_SubLane = entry, m_PathMethods = PathMethod.Road });
+        }
+
+        private void RemoveFromSubLanes(Entity edge, Entity entry)
+        {
+            if (!EntityManager.Exists(edge) || !EntityManager.HasBuffer<Game.Net.SubLane>(edge))
+                return;
+            var lanes = EntityManager.GetBuffer<Game.Net.SubLane>(edge);
+            for (int i = lanes.Length - 1; i >= 0; i--)
+                if (lanes[i].m_SubLane == entry) lanes.RemoveAt(i);
+        }
+
+        private void RetireEntry(Entity entry, Entity edge)
+        {
+            RemoveFromSubLanes(edge, entry);
+            if (EntityManager.Exists(entry) && !EntityManager.HasComponent<Deleted>(entry))
+                EntityManager.AddComponent<Deleted>(entry);
+        }
+
+        private int GateDirectLeftTurns(Entity centerEntity, bool atStart)
+        {
+            var key = new EntryKey(centerEntity, atStart);
+            if (!knownEntries.TryGetValue(key, out Entity entry)) return 0;
+            Entity source = EntityManager.GetComponentData<TurnLaneEntry>(entry).Source;
+            Entity edgeEntity = EntityManager.GetComponentData<Owner>(centerEntity).m_Owner;
+            var edge = EntityManager.GetComponentData<Game.Net.Edge>(edgeEntity);
+            var sourceCurve = EntityManager.GetComponentData<Curve>(source).m_Bezier;
+            float3 sourceEnd = MathUtils.Position(sourceCurve, 1f);
+            float2 sourceDirection = math.normalizesafe(MathUtils.Tangent(sourceCurve, 1f).xz);
+            var sourceEnds = new List<PathNode>();
+            var edgeLanes = EntityManager.GetBuffer<Game.Net.SubLane>(edgeEntity, true);
+            foreach (var edgeLane in edgeLanes)
+            {
+                Entity lane = edgeLane.m_SubLane;
+                if (!EntityManager.Exists(lane) || !EntityManager.HasComponent<EdgeLane>(lane) ||
+                    !EntityManager.HasComponent<Game.Net.CarLane>(lane) ||
+                    !EntityManager.HasComponent<Lane>(lane) ||
+                    !EntityManager.HasComponent<Curve>(lane) ||
+                    EntityManager.HasComponent<Deleted>(lane)) continue;
+                var car = EntityManager.GetComponentData<Game.Net.CarLane>(lane);
+                if ((car.m_Flags & CarLaneFlags.Twoway) != 0) continue;
+                var curve = EntityManager.GetComponentData<Curve>(lane).m_Bezier;
+                if (math.distance(MathUtils.Position(curve, 1f), sourceEnd) > 12f ||
+                    math.dot(math.normalizesafe(MathUtils.Tangent(curve, 1f).xz),
+                        sourceDirection) < 0.7f) continue;
+                sourceEnds.Add(EntityManager.GetComponentData<Lane>(lane).m_EndNode);
+            }
+            int closed = 0;
+            foreach (Entity node in new[] { edge.m_Start, edge.m_End })
+            {
+                if (!EntityManager.Exists(node) || !EntityManager.HasBuffer<Game.Net.SubLane>(node))
+                    continue;
+                var lanes = EntityManager.GetBuffer<Game.Net.SubLane>(node, true);
+                foreach (var subLane in lanes)
+                {
+                    Entity connector = subLane.m_SubLane;
+                    if (!EntityManager.Exists(connector) ||
+                        !EntityManager.HasComponent<NodeLane>(connector) ||
+                        !EntityManager.HasComponent<Lane>(connector) ||
+                        !EntityManager.HasComponent<Game.Net.CarLane>(connector) ||
+                        EntityManager.HasComponent<Deleted>(connector)) continue;
+                    var path = EntityManager.GetComponentData<Lane>(connector);
+                    bool fromOrdinaryLane = false;
+                    foreach (var sourceEndNode in sourceEnds)
+                        fromOrdinaryLane |= path.m_StartNode.Equals(sourceEndNode);
+                    if (!fromOrdinaryLane) continue;
+                    var car = EntityManager.GetComponentData<Game.Net.CarLane>(connector);
+                    if (!IsNativeLeftExit(car.m_Flags, cityConfiguration.leftHandTraffic))
+                        continue;
+                    bool owned = EntityManager.HasComponent<TurnLaneDirectGate>(connector);
+                    bool changed = CloseLane(connector);
+                    if (!changed && !owned) continue;
+                    wantedDirectGates.Add(connector);
+                    if (changed) closed++;
+                    if (!owned)
+                        EntityManager.AddComponentData(connector,
+                            new TurnLaneDirectGate { Center = centerEntity });
+                }
+            }
+            return closed;
         }
 
         private bool IsExperimentalCenter(Entity lane)
