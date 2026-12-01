@@ -4,7 +4,7 @@
 
 ## Latest staged build, 2026-12-01
 
-At commit `2d562ac`, `scripts/Build-Local.ps1 -Deploy` compiled against the installed CS2 1.6.4f1 and Road Builder 0.8.0.0 assemblies and completed official Unity IL/Burst processing with zero warnings and errors. The deployed `TwoWayTurnLane.dll` and that build's Release output have matching SHA-256 `56DEE110501D788D9F50225A3AD675A13440B9DBEC084282154FF37A68F2D43C`. Later documentation-only commits do not change this binary. The game was not run with this build: Windows denied computer control at the launcher. The next run is the integrated Bonham scenario in [TEST_PLAN.md](TEST_PLAN.md).
+At commit `6541631`, `scripts/Build-Local.ps1 -Deploy` compiled against the installed CS2 1.6.4f1 and Road Builder 0.8.0.0 assemblies and completed official Unity IL/Burst processing with zero warnings and errors. The deployed `TwoWayTurnLane.dll` and that build's Release output have matching SHA-256 `D154BAE0EA11ED7D2BB956B132F02FBA5FA2E7DD02A06F8423384DE0735D2D08`. The game was not run with this build: Windows denied computer control at the launcher. The next run is the integrated Bonham scenario in [TEST_PLAN.md](TEST_PLAN.md).
 
 ## Native center transit cut, 2026-11-25
 
