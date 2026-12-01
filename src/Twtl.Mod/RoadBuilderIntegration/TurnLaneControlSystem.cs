@@ -205,7 +205,13 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     if (center == Entity.Null) continue;
                     if (!CanApproachCenter(current, navigation, centerIndex, center))
                     {
-                        if (current.m_ChangeLane == center || centerIndex <= 1)
+                        // A route can appear in lookahead long before the
+                        // car reaches its turn pocket. Braking there would
+                        // prevent it from ever reaching the admission zone.
+                        bool imminent = current.m_ChangeLane == center ||
+                            (centerIndex <= 2 && RemainingOnLane(current) <=
+                                (float)options.UrgentExitDistance);
+                        if (imminent)
                         {
                             var denied = EntityManager.GetComponentData<CarNavigation>(vehicle);
                             denied.m_MaxSpeed = 0f;
@@ -332,11 +338,15 @@ namespace Twtl.Mod.RoadBuilderIntegration
             // the vehicle occupies it. Preserve that car's admission while
             // it finishes the short approach.
             if (onEntry || changingToEntry) return true;
-            if (!EntityManager.HasComponent<Curve>(current.m_Lane)) return false;
-            float remaining = (1f - current.m_CurvePosition.x) *
-                EntityManager.GetComponentData<Curve>(current.m_Lane).m_Length;
-            return remaining <= (float)options.UrgentExitDistance ||
+            return RemainingOnLane(current) <= (float)options.UrgentExitDistance ||
                 current.m_ChangeLane != Entity.Null;
+        }
+
+        private float RemainingOnLane(CarCurrentLane current)
+        {
+            if (!EntityManager.HasComponent<Curve>(current.m_Lane)) return 0f;
+            return Math.Max(0f, (1f - current.m_CurvePosition.x) *
+                EntityManager.GetComponentData<Curve>(current.m_Lane).m_Length);
         }
 
         private bool TryGetTurnSpace(DynamicBuffer<CarNavigationLane> navigation,
