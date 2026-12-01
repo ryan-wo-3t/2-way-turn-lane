@@ -2,6 +2,10 @@
 
 > Dated local evidence, not the current feature list. [ARCHITECTURE.md](ARCHITECTURE.md) describes active code, and [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) records the unresolved live tests.
 
+## Latest staged build, 2026-12-01
+
+At commit `2d562ac`, `scripts/Build-Local.ps1 -Deploy` compiled against the installed CS2 1.6.4f1 and Road Builder 0.8.0.0 assemblies and completed official Unity IL/Burst processing with zero warnings and errors. The deployed `TwoWayTurnLane.dll` and that build's Release output have matching SHA-256 `56DEE110501D788D9F50225A3AD675A13440B9DBEC084282154FF37A68F2D43C`. Later documentation-only commits do not change this binary. The game was not run with this build: Windows denied computer control at the launcher. The next run is the integrated Bonham scenario in [TEST_PLAN.md](TEST_PLAN.md).
+
 ## Native center transit cut, 2026-11-25
 
 The disposable V3 experiment now applies a native blockage to the middle of its center edge after the endpoint junction gate. The core plan retains at most 35% of the edge or 45 m at each end, whichever is shorter, and rejects a continuous full-edge traversal. It does not modify ordinary lanes. If the center has an unrelated existing blockage, the adapter closes it fully rather than overwriting that restriction. A changed center receives `PathfindUpdated` before native graph update. The calculation passed 40 core tests; the official mod C# and Unity IL/Burst build against installed CS2 1.6.4f1 and Road Builder 0.8.0.0 passed with zero warnings and errors. No live graph or traffic claim follows until the next disposable-city test. The open end approaches remain unsafe for normal play because route intent and opposing conflicts are uncontrolled.
