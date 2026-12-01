@@ -2,6 +2,11 @@
 
 > Historical research record. The active Road Builder section, routing adapter, and traffic controller are described in [ARCHITECTURE.md](ARCHITECTURE.md); current gaps are in [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md). Names and options below may refer to removed experiments.
 
+## Current upstream checks, 2026-12-01
+
+- The [Road Builder README](https://github.com/JadHajjar/RoadBuilder-CSII#good-to-know) says saved custom lanes are identified by prefab and option names, and an even lane count receives a built-in empty median. This supports retaining the old TWTL section name for Bonham and excluding even-count layouts from the current narrow adapter. It does not prove the runtime graph or traffic rules.
+- The [Traffic mod README](https://github.com/Margera/Traffic-cs#compatibility-with-other-modifications) reports that selecting a road in Road Builder resets Traffic's custom priorities and lane connections. This is a possible interaction for any future Traffic compatibility work; TWTL has not been tested with that mod.
+
 Inspected revision: [5f4b1ab5d1a5ce4f8d05e4fc89c354f3a1d53485](https://github.com/JadHajjar/RoadBuilder-CSII/commit/5f4b1ab5d1a5ce4f8d05e4fc89c354f3a1d53485), project version 0.8.0. No Road Builder code is modified or forked.
 
 ## Confirmed in source
