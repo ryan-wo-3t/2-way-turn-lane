@@ -1,5 +1,7 @@
 # Installed 1.6.4f1 verification
 
+> Dated local evidence, not the current feature list. [ARCHITECTURE.md](ARCHITECTURE.md) describes active code, and [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) records the unresolved live tests.
+
 ## Native center transit cut, 2026-11-25
 
 The disposable V3 experiment now applies a native blockage to the middle of its center edge after the endpoint junction gate. The core plan retains at most 35% of the edge or 45 m at each end, whichever is shorter, and rejects a continuous full-edge traversal. It does not modify ordinary lanes. If the center has an unrelated existing blockage, the adapter closes it fully rather than overwriting that restriction. A changed center receives `PathfindUpdated` before native graph update. The calculation passed 40 core tests; the official mod C# and Unity IL/Burst build against installed CS2 1.6.4f1 and Road Builder 0.8.0.0 passed with zero warnings and errors. No live graph or traffic claim follows until the next disposable-city test. The open end approaches remain unsafe for normal play because route intent and opposing conflicts are uncontrolled.

@@ -1,5 +1,7 @@
 # Implementation and verification report
 
+> Historical sequence of experiments. For the active implementation and latest limitations, read [ARCHITECTURE.md](ARCHITECTURE.md) and [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md). Some controls and fixtures described below were removed.
+
 ## Connected road result and width revision, 2026-11-23
 
 The V2 five-lane prototype was placed by upgrading the eastern part of the existing Lake Street corridor in disposable Bonham. Road Builder confirmed the road identity. Its 15 m width removed the sidewalk edge needed by nearby buildings, so V3 adds the installed `Sidewalk With Parking 6` section on each outside edge for a 27 m total. V3 has a new Road Builder ID; previous experimental versions are no longer exempt from center-lane closure. The installed 1.6.4f1 and Road Builder 0.8.0.0 official build, Unity IL processing and Burst processing passed with zero warnings and errors. V3 was deployed and placed on the same connected segment. Road Builder confirmed its 27 m, seven-section layout; ordinary cars drove on it and zoning remained along both edges. The one-shot native graph probe found its center open both directions, but no sampled moving car occupied the selected road at the capture instant. A two-minute, opt-in actual-car monitor is built against the installed assemblies and awaiting deployment.
