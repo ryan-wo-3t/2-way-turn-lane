@@ -415,8 +415,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
             var roadRef = new PrefabRef(roadPrefabEntity);
             drivable = prefabSystem.TryGetSpecificPrefab<NetGeometryPrefab>(roadRef, out var road) &&
                 road is INetworkBuilderPrefab built &&
-                (built.Config?.ID == TurnLanePrefabSystem.DrivableRoadId ||
-                 IsSimpleRoadConfig(built.Config));
+                IsSimpleRoadConfig(built.Config);
             if (drivable) drivableRoadPrefabs[roadPrefabEntity] = true;
             return drivable;
         }
@@ -976,7 +975,6 @@ namespace Twtl.Mod.RoadBuilderIntegration
         {
             // The separate, explicitly opted-in disposable-city road is the
             // only experiment allowed past the hard pathfinder closure.
-            if (built.Config?.ID == TurnLanePrefabSystem.DrivableRoadId) return false;
             var lanes = built.Config?.Lanes;
             if (lanes == null) return false;
             foreach (var lane in lanes)
