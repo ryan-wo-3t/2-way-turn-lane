@@ -940,19 +940,24 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 }
         }
 
-        private static bool RouteThroughCenter(NativePathfindData graph, Entity source,
+        private bool RouteThroughCenter(NativePathfindData graph, Entity source,
             Entity entry, Entity center, Entity exit)
         {
             if (!graph.GetEdge(exit, out _)) return false;
+            float sourceLimit = EntityManager.GetComponentData<Curve>(source).m_Length +
+                EntityManager.GetComponentData<Curve>(entry).m_Length + 10f;
+            float exitLimit = EntityManager.GetComponentData<Curve>(entry).m_Length +
+                EntityManager.GetComponentData<Curve>(center).m_Length +
+                EntityManager.GetComponentData<Curve>(exit).m_Length + 10f;
             return GraphPathContains(graph, source, 0.05f, entry, 0.95f,
-                entry, Entity.Null) &&
+                entry, Entity.Null, sourceLimit) &&
                 GraphPathContains(graph, entry, 0.05f, exit, 0.95f,
-                    center, exit);
+                    center, exit, exitLimit);
         }
 
         private static bool GraphPathContains(NativePathfindData graph, Entity start,
             float startPosition, Entity end, float endPosition,
-            Entity requiredFirst, Entity requiredSecond)
+            Entity requiredFirst, Entity requiredSecond, float maxLength)
         {
             var parameters = new PathfindParameters
             {
@@ -982,6 +987,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     foundSecond |= action.m_Path[i].m_Target == requiredSecond;
                 }
                 return result.m_ErrorCode == 0 && result.m_PathLength > 0 &&
+                    result.m_PathLength <= maxLength &&
                     foundFirst && foundSecond;
             }
             finally { action.Dispose(); }
