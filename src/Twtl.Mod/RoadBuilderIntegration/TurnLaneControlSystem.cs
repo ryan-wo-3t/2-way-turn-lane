@@ -115,7 +115,14 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 {
                     Entity vehicle = vehicles[i];
                     var current = EntityManager.GetComponentData<CarCurrentLane>(vehicle);
-                    if (IsCenter(current.m_Lane)) continue;
+                    if (IsCenter(current.m_Lane))
+                    {
+                        var inCenter = EntityManager.GetComponentData<CarNavigation>(vehicle);
+                        inCenter.m_MaxSpeed = Math.Min(inCenter.m_MaxSpeed,
+                            (float)options.SpeedLimit);
+                        EntityManager.SetComponentData(vehicle, inCenter);
+                        continue;
+                    }
                     var navigation = EntityManager.GetBuffer<CarNavigationLane>(vehicle, true);
                     Entity center = IsCenter(current.m_ChangeLane) ? current.m_ChangeLane : Entity.Null;
                     int centerIndex = -1;
@@ -126,8 +133,17 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         centerIndex = j;
                         break;
                     }
-                    if (center == Entity.Null ||
-                        !CanApproachCenter(current, navigation, centerIndex, center)) continue;
+                    if (center == Entity.Null) continue;
+                    if (!CanApproachCenter(current, navigation, centerIndex, center))
+                    {
+                        if (current.m_ChangeLane == center || centerIndex <= 1)
+                        {
+                            var denied = EntityManager.GetComponentData<CarNavigation>(vehicle);
+                            denied.m_MaxSpeed = 0f;
+                            EntityManager.SetComponentData(vehicle, denied);
+                        }
+                        continue;
+                    }
 
                     bool admitted = claims.TryGetValue(center, out Claim claim) && claim.Vehicle == vehicle;
                     if (!admitted && !claims.ContainsKey(center) &&
@@ -187,7 +203,9 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     (entry.Source != current.m_Lane && current.m_ChangeLane != step)) return false;
                 hasEntry = true;
             }
-            if (!hasEntry) return centerIndex == 0;
+            // A car may not enter laterally from an ordinary lane by naming
+            // the center as its next lane. Require our short entry connector.
+            if (!hasEntry) return false;
             if (!EntityManager.HasComponent<Curve>(current.m_Lane)) return false;
             float remaining = (1f - current.m_CurvePosition.x) *
                 EntityManager.GetComponentData<Curve>(current.m_Lane).m_Length;
