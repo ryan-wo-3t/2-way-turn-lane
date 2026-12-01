@@ -35,6 +35,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
         }
 
         private EntityQuery cars;
+        private EntityQuery occupants;
         private Entity city;
         private TurnLanePathSystem closure = null!;
         private readonly TwtlOptions options = new TwtlOptions();
@@ -57,6 +58,13 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 None = new[] { ComponentType.ReadOnly<Deleted>(),
                     ComponentType.ReadOnly<Game.Tools.Temp>() }
             });
+            occupants = GetEntityQuery(new EntityQueryDesc
+            {
+                All = new[] { ComponentType.ReadOnly<Car>(),
+                    ComponentType.ReadOnly<CarCurrentLane>() },
+                None = new[] { ComponentType.ReadOnly<Deleted>(),
+                    ComponentType.ReadOnly<Game.Tools.Temp>() }
+            });
         }
 
         protected override void OnUpdate()
@@ -69,9 +77,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 centerCache.Clear();
                 claims.Clear();
             }
-            if (cars.IsEmptyIgnoreFilter) return;
-
             using (var vehicles = cars.ToEntityArray(Allocator.Temp))
+            using (var occupiedVehicles = occupants.ToEntityArray(Allocator.Temp))
             {
                 expired.Clear();
                 foreach (var pair in claims)
@@ -88,8 +95,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         Claim claim = laneClaims[i];
                         Entity vehicle = claim.Vehicle;
                         if (!EntityManager.Exists(vehicle) ||
-                            !EntityManager.HasComponent<CarCurrentLane>(vehicle) ||
-                            !EntityManager.HasBuffer<CarNavigationLane>(vehicle))
+                            !EntityManager.HasComponent<CarCurrentLane>(vehicle))
                         {
                             laneClaims.RemoveAt(i);
                             continue;
@@ -99,8 +105,11 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         {
                             claim.Entered = true;
                             float length = EntityManager.GetComponentData<Curve>(pair.Key).m_Length;
-                            var navigation = EntityManager.GetBuffer<CarNavigationLane>(vehicle, true);
-                            int centerIndex = FindCenter(navigation, pair.Key);
+                            bool hasRoute = EntityManager.HasBuffer<CarNavigationLane>(vehicle);
+                            var navigation = hasRoute
+                                ? EntityManager.GetBuffer<CarNavigationLane>(vehicle, true)
+                                : default;
+                            int centerIndex = hasRoute ? FindCenter(navigation, pair.Key) : -1;
                             if (centerIndex < 0 ||
                                 !TryGetTurnSpace(navigation, centerIndex, pair.Key,
                                     out float plannedMin, out float plannedMax))
@@ -118,8 +127,27 @@ namespace Twtl.Mod.RoadBuilderIntegration
                             }
                             continue;
                         }
-                        if (claim.Entered || !PlansCenter(vehicle, pair.Key))
+                        if (claim.Entered ||
+                            !EntityManager.HasBuffer<CarNavigationLane>(vehicle) ||
+                            !PlansCenter(vehicle, pair.Key))
+                        {
                             laneClaims.RemoveAt(i);
+                            continue;
+                        }
+                        // An unentered car can replan while waiting. Its old
+                        // reservation must not authorize a different turn.
+                        var planned = EntityManager.GetBuffer<CarNavigationLane>(vehicle, true);
+                        int plannedIndex = FindCenter(planned, pair.Key);
+                        if (plannedIndex < 0 ||
+                            !TryGetTurnSpace(planned, plannedIndex, pair.Key,
+                                out float nextMin, out float nextMax))
+                        {
+                            laneClaims.RemoveAt(i);
+                            continue;
+                        }
+                        float plannedLength = EntityManager.GetComponentData<Curve>(pair.Key).m_Length;
+                        claim.Min = Math.Max(0f, nextMin - ProtectionMeters);
+                        claim.Max = Math.Min(plannedLength, nextMax + ProtectionMeters);
                     }
                     if (laneClaims.Count == 0) expired.Add(pair.Key);
                 }
@@ -127,9 +155,9 @@ namespace Twtl.Mod.RoadBuilderIntegration
 
                 // Native occupancy is authoritative after a load or a route
                 // change. Unknown travel claims the whole edge until it clears.
-                for (int i = 0; i < vehicles.Length; i++)
+                for (int i = 0; i < occupiedVehicles.Length; i++)
                 {
-                    Entity vehicle = vehicles[i];
+                    Entity vehicle = occupiedVehicles[i];
                     var current = EntityManager.GetComponentData<CarCurrentLane>(vehicle);
                     Entity center = current.m_Lane;
                     if (!IsCenter(center)) continue;
@@ -137,8 +165,11 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     if (HasClaim(laneClaims, vehicle)) continue;
                     float length = EntityManager.GetComponentData<Curve>(center).m_Length;
                     float min = 0f, max = length;
-                    var navigation = EntityManager.GetBuffer<CarNavigationLane>(vehicle, true);
-                    int centerIndex = FindCenter(navigation, center);
+                    bool hasRoute = EntityManager.HasBuffer<CarNavigationLane>(vehicle);
+                    var navigation = hasRoute
+                        ? EntityManager.GetBuffer<CarNavigationLane>(vehicle, true)
+                        : default;
+                    int centerIndex = hasRoute ? FindCenter(navigation, center) : -1;
                     if (centerIndex >= 0 &&
                         TryGetTurnSpace(navigation, centerIndex, center, out float plannedMin, out float plannedMax))
                     {
@@ -184,7 +215,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     }
 
                     List<Claim> laneClaims = GetClaims(center);
-                    bool admitted = HasClaim(laneClaims, vehicle);
+                    bool admitted = HasClaim(laneClaims, vehicle) &&
+                        !ConflictsWithOther(laneClaims, vehicle);
                     if (!admitted &&
                         TryGetTurnSpace(navigation, centerIndex, center, out float min, out float max))
                     {
@@ -225,6 +257,18 @@ namespace Twtl.Mod.RoadBuilderIntegration
         {
             foreach (Claim claim in laneClaims)
                 if (min <= claim.Max && claim.Min <= max) return true;
+            return false;
+        }
+
+        private static bool ConflictsWithOther(List<Claim> laneClaims, Entity vehicle)
+        {
+            Claim? own = null;
+            foreach (Claim claim in laneClaims)
+                if (claim.Vehicle == vehicle) { own = claim; break; }
+            if (own == null) return false;
+            foreach (Claim other in laneClaims)
+                if (other.Vehicle != vehicle && own.Min <= other.Max && other.Min <= own.Max)
+                    return true;
             return false;
         }
 
