@@ -33,6 +33,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
         private EntityQuery generatedEntries;
         private EntityQuery generatedExits;
         private EntityQuery gatedDirectConnections;
+        private EntityQuery routedCars;
         private Entity lastCity;
         private bool fullScanPending = true;
         private bool unresolvedCenter;
@@ -120,6 +121,16 @@ namespace Twtl.Mod.RoadBuilderIntegration
             {
                 All = new[] { ComponentType.ReadOnly<TurnLaneDirectGate>() },
                 None = new[] { ComponentType.ReadOnly<Deleted>() }
+            });
+            routedCars = GetEntityQuery(new EntityQueryDesc
+            {
+                All = new[] { ComponentType.ReadOnly<Game.Vehicles.Car>(),
+                    ComponentType.ReadOnly<Game.Vehicles.CarCurrentLane>(),
+                    ComponentType.ReadWrite<PathOwner>(),
+                    ComponentType.ReadOnly<PathElement>(),
+                    ComponentType.ReadOnly<Game.Vehicles.CarNavigationLane>() },
+                None = new[] { ComponentType.ReadOnly<Deleted>(),
+                    ComponentType.ReadOnly<Game.Tools.Temp>() }
             });
         }
 
@@ -882,13 +893,51 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     bool changed = CloseLane(connector);
                     if (!changed && !owned) continue;
                     wantedDirectGates.Add(connector);
-                    if (changed) closed++;
+                    if (changed)
+                    {
+                        closed++;
+                        InvalidateUpcomingRoutes(connector);
+                    }
                     if (!owned)
                         EntityManager.AddComponentData(connector,
                             new TurnLaneDirectGate { Center = centerEntity });
                 }
             }
             return closed;
+        }
+
+        private void InvalidateUpcomingRoutes(Entity closedConnector)
+        {
+            using (var vehicles = routedCars.ToEntityArray(Allocator.Temp))
+                foreach (Entity vehicle in vehicles)
+                {
+                    var current = EntityManager.GetComponentData<Game.Vehicles.CarCurrentLane>(vehicle);
+                    if (current.m_Lane == closedConnector ||
+                        current.m_ChangeLane == closedConnector) continue;
+                    var owner = EntityManager.GetComponentData<PathOwner>(vehicle);
+                    if ((owner.m_State & (PathFlags.Pending | PathFlags.Scheduled)) != 0) continue;
+                    bool usesConnector = false;
+                    var upcoming = EntityManager.GetBuffer<Game.Vehicles.CarNavigationLane>(vehicle, true);
+                    for (int i = 0; i < upcoming.Length; i++)
+                        if (upcoming[i].m_Lane == closedConnector)
+                        {
+                            usesConnector = true;
+                            break;
+                        }
+                    if (!usesConnector)
+                    {
+                        var path = EntityManager.GetBuffer<PathElement>(vehicle, true);
+                        for (int i = Math.Max(0, owner.m_ElementIndex); i < path.Length; i++)
+                            if (path[i].m_Target == closedConnector)
+                            {
+                                usesConnector = true;
+                                break;
+                            }
+                    }
+                    if (!usesConnector) continue;
+                    owner.m_State |= PathFlags.Obsolete;
+                    EntityManager.SetComponentData(vehicle, owner);
+                }
         }
 
         private static bool RouteThroughCenter(NativePathfindData graph, Entity source,
