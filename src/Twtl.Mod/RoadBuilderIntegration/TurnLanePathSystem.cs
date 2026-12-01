@@ -401,6 +401,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
         {
             var car = EntityManager.GetComponentData<Game.Net.CarLane>(lane);
             if ((car.m_Flags & CarLaneFlags.Twoway) == 0 ||
+                EntityManager.HasComponent<SlaveLane>(lane) ||
+                EntityManager.HasComponent<MasterLane>(lane) ||
                 !EntityManager.HasComponent<PrefabRef>(lane) ||
                 !EntityManager.HasComponent<Owner>(lane)) return false;
             var prefabSystem = World.GetExistingSystemManaged<PrefabSystem>();
