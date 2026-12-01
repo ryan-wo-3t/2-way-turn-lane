@@ -827,7 +827,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
             var sourceCurve = EntityManager.GetComponentData<Curve>(source).m_Bezier;
             float3 sourceEnd = MathUtils.Position(sourceCurve, 1f);
             float2 sourceDirection = math.normalizesafe(MathUtils.Tangent(sourceCurve, 1f).xz);
-            var sourceEnds = new List<PathNode>();
+            var sourceLanes = new List<Entity>();
             var edgeLanes = EntityManager.GetBuffer<Game.Net.SubLane>(edgeEntity, true);
             foreach (var edgeLane in edgeLanes)
             {
@@ -844,10 +844,10 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 if (math.distance(MathUtils.Position(curve, 1f), sourceEnd) > 12f ||
                     math.dot(math.normalizesafe(MathUtils.Tangent(curve, 1f).xz),
                         sourceDirection) < 0.7f) continue;
-                sourceEnds.Add(EntityManager.GetComponentData<Lane>(lane).m_EndNode);
+                sourceLanes.Add(lane);
             }
             int closed = 0;
-            var routeCache = new Dictionary<Entity, bool>();
+            var routeCache = new Dictionary<(Entity Source, Entity Exit), bool>();
             foreach (Entity node in new[] { junction })
             {
                 if (!EntityManager.Exists(node) || !EntityManager.HasBuffer<Game.Net.SubLane>(node))
@@ -862,10 +862,15 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         !EntityManager.HasComponent<Game.Net.CarLane>(connector) ||
                         EntityManager.HasComponent<Deleted>(connector)) continue;
                     var path = EntityManager.GetComponentData<Lane>(connector);
-                    bool fromOrdinaryLane = false;
-                    foreach (var sourceEndNode in sourceEnds)
-                        fromOrdinaryLane |= path.m_StartNode.Equals(sourceEndNode);
-                    if (!fromOrdinaryLane) continue;
+                    Entity turnSource = Entity.Null;
+                    foreach (Entity lane in sourceLanes)
+                        if (path.m_StartNode.Equals(
+                            EntityManager.GetComponentData<Lane>(lane).m_EndNode))
+                        {
+                            turnSource = lane;
+                            break;
+                        }
+                    if (turnSource == Entity.Null) continue;
                     var car = EntityManager.GetComponentData<Game.Net.CarLane>(connector);
                     if (!IsNativeLeftExit(car.m_Flags, cityConfiguration.leftHandTraffic))
                         continue;
@@ -885,10 +890,11 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         if (!IsNativeLeftExit(exitCar.m_Flags, cityConfiguration.leftHandTraffic) ||
                             (exitCar.m_BlockageStart == 0 && exitCar.m_BlockageEnd == byte.MaxValue))
                             continue;
-                        if (!routeCache.TryGetValue(exit, out bool ready))
+                        var routeKey = (turnSource, exit);
+                        if (!routeCache.TryGetValue(routeKey, out bool ready))
                         {
-                            ready = RouteThroughCenter(graph, source, entry, centerEntity, exit);
-                            routeCache.Add(exit, ready);
+                            ready = RouteThroughCenter(graph, turnSource, entry, centerEntity, exit);
+                            routeCache.Add(routeKey, ready);
                         }
                         routed |= ready;
                         if (routed) break;
