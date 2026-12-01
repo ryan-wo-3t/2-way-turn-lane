@@ -82,7 +82,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 foreach (var pair in claims)
                 {
                     if (!EntityManager.Exists(pair.Key) ||
-                        !EntityManager.HasComponent<Curve>(pair.Key))
+                        !EntityManager.HasComponent<Curve>(pair.Key) ||
+                        !IsCenter(pair.Key))
                     {
                         expired.Add(pair.Key);
                         continue;
