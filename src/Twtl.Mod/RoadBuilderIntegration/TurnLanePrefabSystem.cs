@@ -52,6 +52,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
             }
             if (catalogue?.RoadGenerationData == null ||
                 !catalogue.NetSections.TryGetValue(NativeSectionName, out var native) ||
+                !catalogue.NetSections.TryGetValue(SideLaneName, out var drive) ||
                 !catalogue.NetLanes.TryGetValue(NativeLaneName, out var expectedLane)) return;
 
             try
@@ -73,6 +74,9 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 if (lanePieces == 0 || !expectedLane.TryGet<CarLane>(out var car) ||
                     !car.m_Twoway || Math.Abs(car.m_Width - 3f) > 0.01f)
                     throw new InvalidOperationException("Native center is not the verified 3 m two-way lane.");
+                if ((drive.m_SubSections?.Length ?? 0) != 0 ||
+                    drive.m_Pieces == null || drive.m_Pieces.Length == 0)
+                    throw new InvalidOperationException("Native asphalt section has unexpected pieces.");
 
                 var prefabSystem = World.GetOrCreateSystemManaged<PrefabSystem>();
                 var virtualLane = ScriptableObject.CreateInstance<NetLanePrefab>();
@@ -96,9 +100,34 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 var section = ScriptableObject.CreateInstance<NetSectionPrefab>();
                 section.name = PrefabName;
                 section.m_SubSections = Array.Empty<NetSubSectionInfo>();
-                section.m_Pieces = new NetPieceInfo[native.m_Pieces.Length + 1];
+                section.m_Pieces = new NetPieceInfo[native.m_Pieces.Length +
+                    drive.m_Pieces.Length + 1];
                 Array.Copy(native.m_Pieces, section.m_Pieces, native.m_Pieces.Length);
-                section.m_Pieces[native.m_Pieces.Length] = new NetPieceInfo
+                for (int i = 0; i < drive.m_Pieces.Length; i++)
+                {
+                    NetPieceInfo surface = drive.m_Pieces[i];
+                    if (surface.m_Piece == null)
+                        throw new InvalidOperationException("Native asphalt piece is missing.");
+                    var visual = surface.m_Piece.Clone("TWTL CENTER ASPHALT " + i)
+                        as NetPiecePrefab;
+                    if (visual == null)
+                        throw new InvalidOperationException("Native asphalt piece could not be cloned.");
+                    // The native two-way section already owns the car lane.
+                    // An extra visual piece must never create a second path.
+                    for (int j = visual.components.Count - 1; j >= 0; j--)
+                        if (visual.components[j] is NetPieceLanes)
+                            visual.components.RemoveAt(j);
+                    if (!prefabSystem.AddPrefab(visual))
+                        throw new InvalidOperationException("PrefabSystem rejected center asphalt.");
+                    section.m_Pieces[native.m_Pieces.Length + i] = new NetPieceInfo
+                    {
+                        m_Piece = visual,
+                        m_RequireAll = surface.m_RequireAll,
+                        m_RequireAny = surface.m_RequireAny,
+                        m_RequireNone = surface.m_RequireNone
+                    };
+                }
+                section.m_Pieces[section.m_Pieces.Length - 1] = new NetPieceInfo
                 {
                     m_Piece = virtualPiece,
                     m_RequireAll = Array.Empty<NetPieceRequirements>(),
@@ -113,7 +142,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 if (!prefabSystem.AddPrefab(section))
                     throw new InvalidOperationException("PrefabSystem rejected virtual-lane graph section.");
                 registered = true;
-                Mod.Log.Info("Registered Road Builder shared center section with an independent two-way graph lane.");
+                Mod.Log.Info("Registered Road Builder shared center with an independent two-way graph lane and asphalt surface.");
             }
             catch (Exception error)
             {

@@ -15,17 +15,23 @@ using Unity.Mathematics;
 namespace Twtl.Mod.RoadBuilderIntegration
 {
     /// <summary>
-    /// Serial admission for the one physical shared lane on each road edge.
+    /// Admission for disjoint turn movements on one physical shared lane.
     /// Runs after native route selection and before car movement. This uses the
     /// game's own speed command, so denied cars brake through normal movement.
     /// Only an explicit short left-turn exit can receive an admission.
     /// </summary>
     public partial class TurnLaneControlSystem : GameSystemBase
     {
+        // At the capped 30 km/h, this includes a car body, a braking envelope
+        // and position uncertainty. Short pockets still serialize naturally.
+        private const float ProtectionMeters = 35f;
+
         private sealed class Claim
         {
             public Entity Vehicle;
             public bool Entered;
+            public float Min;
+            public float Max;
         }
 
         private EntityQuery cars;
@@ -34,9 +40,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
         private readonly TwtlOptions options = new TwtlOptions();
         private CityConfigurationSystem cityConfiguration = null!;
         private readonly Dictionary<Entity, bool> centerCache = new Dictionary<Entity, bool>();
-        private readonly Dictionary<Entity, Claim> claims = new Dictionary<Entity, Claim>();
-        private readonly Dictionary<Entity, int> occupancy = new Dictionary<Entity, int>();
-        private readonly Dictionary<Entity, Entity> soleOccupants = new Dictionary<Entity, Entity>();
+        private readonly Dictionary<Entity, List<Claim>> claims = new Dictionary<Entity, List<Claim>>();
         private readonly List<Entity> expired = new List<Entity>();
 
         protected override void OnCreate()
@@ -69,47 +73,81 @@ namespace Twtl.Mod.RoadBuilderIntegration
 
             using (var vehicles = cars.ToEntityArray(Allocator.Temp))
             {
-                occupancy.Clear();
-                soleOccupants.Clear();
-                for (int i = 0; i < vehicles.Length; i++)
-                {
-                    Entity vehicle = vehicles[i];
-                    Entity lane = EntityManager.GetComponentData<CarCurrentLane>(vehicle).m_Lane;
-                    if (!IsCenter(lane)) continue;
-                    occupancy.TryGetValue(lane, out int count);
-                    occupancy[lane] = count + 1;
-                    if (count == 0) soleOccupants[lane] = vehicle;
-                    else soleOccupants.Remove(lane);
-                }
-
                 expired.Clear();
                 foreach (var pair in claims)
                 {
-                    Entity vehicle = pair.Value.Vehicle;
-                    if (!EntityManager.Exists(vehicle) ||
-                        !EntityManager.HasComponent<CarCurrentLane>(vehicle) ||
-                        !EntityManager.HasBuffer<CarNavigationLane>(vehicle))
+                    if (!EntityManager.Exists(pair.Key) ||
+                        !EntityManager.HasComponent<Curve>(pair.Key))
                     {
                         expired.Add(pair.Key);
                         continue;
                     }
-                    var current = EntityManager.GetComponentData<CarCurrentLane>(vehicle);
-                    if (current.m_Lane == pair.Key)
+                    List<Claim> laneClaims = pair.Value;
+                    for (int i = laneClaims.Count - 1; i >= 0; i--)
                     {
-                        pair.Value.Entered = true;
-                        continue;
+                        Claim claim = laneClaims[i];
+                        Entity vehicle = claim.Vehicle;
+                        if (!EntityManager.Exists(vehicle) ||
+                            !EntityManager.HasComponent<CarCurrentLane>(vehicle) ||
+                            !EntityManager.HasBuffer<CarNavigationLane>(vehicle))
+                        {
+                            laneClaims.RemoveAt(i);
+                            continue;
+                        }
+                        var current = EntityManager.GetComponentData<CarCurrentLane>(vehicle);
+                        if (current.m_Lane == pair.Key)
+                        {
+                            claim.Entered = true;
+                            float length = EntityManager.GetComponentData<Curve>(pair.Key).m_Length;
+                            var navigation = EntityManager.GetBuffer<CarNavigationLane>(vehicle, true);
+                            int centerIndex = FindCenter(navigation, pair.Key);
+                            if (centerIndex < 0 ||
+                                !TryGetTurnSpace(navigation, centerIndex, pair.Key,
+                                    out float plannedMin, out float plannedMax))
+                            {
+                                claim.Min = 0f;
+                                claim.Max = length;
+                            }
+                            else
+                            {
+                                float position = current.m_CurvePosition.x * length;
+                                claim.Min = Math.Min(claim.Min,
+                                    Math.Max(0f, Math.Min(position, plannedMin) - ProtectionMeters));
+                                claim.Max = Math.Max(claim.Max,
+                                    Math.Min(length, Math.Max(position, plannedMax) + ProtectionMeters));
+                            }
+                            continue;
+                        }
+                        if (claim.Entered || !PlansCenter(vehicle, pair.Key))
+                            laneClaims.RemoveAt(i);
                     }
-                    if (pair.Value.Entered || !PlansCenter(vehicle, pair.Key))
-                        expired.Add(pair.Key);
+                    if (laneClaims.Count == 0) expired.Add(pair.Key);
                 }
                 foreach (Entity lane in expired) claims.Remove(lane);
-                // After loading a city, the transient claim map is empty while
-                // cars already in the physical lane still exist. Reconcile
-                // from actual occupancy before accepting a new approach.
-                foreach (var pair in soleOccupants)
-                    claims[pair.Key] = new Claim { Vehicle = pair.Value, Entered = true };
-                foreach (var pair in occupancy)
-                    if (pair.Value > 1) claims.Remove(pair.Key);
+
+                // Native occupancy is authoritative after a load or a route
+                // change. Unknown travel claims the whole edge until it clears.
+                for (int i = 0; i < vehicles.Length; i++)
+                {
+                    Entity vehicle = vehicles[i];
+                    var current = EntityManager.GetComponentData<CarCurrentLane>(vehicle);
+                    Entity center = current.m_Lane;
+                    if (!IsCenter(center)) continue;
+                    List<Claim> laneClaims = GetClaims(center);
+                    if (HasClaim(laneClaims, vehicle)) continue;
+                    float length = EntityManager.GetComponentData<Curve>(center).m_Length;
+                    float min = 0f, max = length;
+                    var navigation = EntityManager.GetBuffer<CarNavigationLane>(vehicle, true);
+                    int centerIndex = FindCenter(navigation, center);
+                    if (centerIndex >= 0 &&
+                        TryGetTurnSpace(navigation, centerIndex, center, out float plannedMin, out float plannedMax))
+                    {
+                        float position = current.m_CurvePosition.x * length;
+                        min = Math.Max(0f, Math.Min(position, plannedMin) - ProtectionMeters);
+                        max = Math.Min(length, Math.Max(position, plannedMax) + ProtectionMeters);
+                    }
+                    laneClaims.Add(new Claim { Vehicle = vehicle, Entered = true, Min = min, Max = max });
+                }
 
                 for (int i = 0; i < vehicles.Length; i++)
                 {
@@ -145,13 +183,19 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         continue;
                     }
 
-                    bool admitted = claims.TryGetValue(center, out Claim claim) && claim.Vehicle == vehicle;
-                    if (!admitted && !claims.ContainsKey(center) &&
-                        !occupancy.ContainsKey(center) &&
-                        IsLeftTurnExit(navigation, centerIndex, center))
+                    List<Claim> laneClaims = GetClaims(center);
+                    bool admitted = HasClaim(laneClaims, vehicle);
+                    if (!admitted &&
+                        TryGetTurnSpace(navigation, centerIndex, center, out float min, out float max))
                     {
-                        claims[center] = new Claim { Vehicle = vehicle };
-                        admitted = true;
+                        float length = EntityManager.GetComponentData<Curve>(center).m_Length;
+                        min = Math.Max(0f, min - ProtectionMeters);
+                        max = Math.Min(length, max + ProtectionMeters);
+                        if (!Conflicts(laneClaims, min, max))
+                        {
+                            laneClaims.Add(new Claim { Vehicle = vehicle, Min = min, Max = max });
+                            admitted = true;
+                        }
                     }
 
                     var speed = EntityManager.GetComponentData<CarNavigation>(vehicle);
@@ -161,6 +205,34 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     EntityManager.SetComponentData(vehicle, speed);
                 }
             }
+        }
+
+        private List<Claim> GetClaims(Entity center)
+        {
+            if (!claims.TryGetValue(center, out List<Claim> laneClaims))
+                claims.Add(center, laneClaims = new List<Claim>());
+            return laneClaims;
+        }
+
+        private static bool HasClaim(List<Claim> laneClaims, Entity vehicle)
+        {
+            foreach (Claim claim in laneClaims)
+                if (claim.Vehicle == vehicle) return true;
+            return false;
+        }
+
+        private static bool Conflicts(List<Claim> laneClaims, float min, float max)
+        {
+            foreach (Claim claim in laneClaims)
+                if (min <= claim.Max && claim.Min <= max) return true;
+            return false;
+        }
+
+        private static int FindCenter(DynamicBuffer<CarNavigationLane> navigation, Entity center)
+        {
+            for (int i = 0; i < navigation.Length; i++)
+                if (navigation[i].m_Lane == center) return i;
+            return -1;
         }
 
         private bool IsCenter(Entity lane)
@@ -213,13 +285,15 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 current.m_ChangeLane != Entity.Null;
         }
 
-        private bool IsLeftTurnExit(DynamicBuffer<CarNavigationLane> navigation,
-            int centerIndex, Entity center)
+        private bool TryGetTurnSpace(DynamicBuffer<CarNavigationLane> navigation,
+            int centerIndex, Entity center, out float min, out float max)
         {
+            min = max = 0f;
             if (centerIndex < 0 || !EntityManager.HasComponent<Curve>(center)) return false;
-            double length = EntityManager.GetComponentData<Curve>(center).m_Length;
+            float length = EntityManager.GetComponentData<Curve>(center).m_Length;
             double travelled = 0;
             int direction = 0;
+            float start = 1f, end = 0f;
             for (int i = centerIndex; i < navigation.Length; i++)
             {
                 var step = navigation[i];
@@ -237,18 +311,22 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         var centerPath = EntityManager.GetComponentData<Lane>(center);
                         var exitPath = EntityManager.GetComponentData<Lane>(step.m_Lane);
                         var flags = EntityManager.GetComponentData<Game.Net.CarLane>(step.m_Lane).m_Flags;
-                        return (exitPath.m_StartNode.Equals(centerPath.m_StartNode) ||
-                                exitPath.m_StartNode.Equals(centerPath.m_EndNode)) &&
+                        bool valid = (exitPath.m_StartNode.Equals(centerPath.m_StartNode) ||
+                                      exitPath.m_StartNode.Equals(centerPath.m_EndNode)) &&
                             TurnLanePathSystem.IsNativeLeftExit(flags, cityConfiguration.leftHandTraffic);
+                        if (valid) { min = start * length; max = end * length; }
+                        return valid;
                     }
                     if (!EntityManager.HasComponent<ConnectionLane>(step.m_Lane) ||
                         !EntityManager.HasComponent<Owner>(step.m_Lane)) return false;
                     var connection = EntityManager.GetComponentData<ConnectionLane>(step.m_Lane);
                     Entity destination = EntityManager.GetComponentData<Owner>(step.m_Lane).m_Owner;
-                    return (connection.m_Flags & ConnectionLaneFlags.Road) != 0 &&
+                    bool left = (connection.m_Flags & ConnectionLaneFlags.Road) != 0 &&
                         EntityManager.Exists(destination) &&
                         EntityManager.HasComponent<Game.Buildings.Building>(destination) &&
                         IsLeftOfTravel(center, navigation[i - 1], step, direction);
+                    if (left) { min = start * length; max = end * length; }
+                    return left;
                 }
                 double delta = step.m_CurvePosition.y - step.m_CurvePosition.x;
                 if (Math.Abs(delta) < 0.0001) return false;
@@ -256,6 +334,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 if (direction != 0 && stepDirection != direction) return false;
                 direction = stepDirection;
                 travelled += Math.Abs(delta) * length;
+                start = Math.Min(start, Math.Min(step.m_CurvePosition.x, step.m_CurvePosition.y));
+                end = Math.Max(end, Math.Max(step.m_CurvePosition.x, step.m_CurvePosition.y));
             }
             return false;
         }
