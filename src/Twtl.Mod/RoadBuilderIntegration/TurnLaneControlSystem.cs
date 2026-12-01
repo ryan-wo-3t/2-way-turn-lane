@@ -40,7 +40,6 @@ namespace Twtl.Mod.RoadBuilderIntegration
         private TurnLanePathSystem closure = null!;
         private readonly TwtlOptions options = new TwtlOptions();
         private CityConfigurationSystem cityConfiguration = null!;
-        private readonly Dictionary<Entity, bool> centerCache = new Dictionary<Entity, bool>();
         private readonly Dictionary<Entity, List<Claim>> claims = new Dictionary<Entity, List<Claim>>();
         private readonly List<Entity> expired = new List<Entity>();
 
@@ -74,7 +73,6 @@ namespace Twtl.Mod.RoadBuilderIntegration
             if (currentCity != city)
             {
                 city = currentCity;
-                centerCache.Clear();
                 claims.Clear();
             }
             using (var vehicles = cars.ToEntityArray(Allocator.Temp))
@@ -312,14 +310,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
             if (lane == Entity.Null || !EntityManager.Exists(lane) ||
                 !EntityManager.HasComponent<EdgeLane>(lane) ||
                 !EntityManager.HasComponent<Game.Net.CarLane>(lane)) return false;
-            if (!centerCache.TryGetValue(lane, out bool result))
-            {
-                result = closure.IsDrivablePrototypeCenter(lane);
-                // A newly generated lane may acquire its owner/prefab later.
-                // Only positive matches are stable enough to cache.
-                if (result) centerCache[lane] = true;
-            }
-            return result;
+            return closure.IsDrivablePrototypeCenter(lane);
         }
 
         private bool PlansCenter(Entity vehicle, Entity center)
