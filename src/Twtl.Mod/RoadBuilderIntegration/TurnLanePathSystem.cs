@@ -804,14 +804,19 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     if (!IsBuildingOwned(EntityManager.GetComponentData<Owner>(lane).m_Owner))
                         continue;
                     var path = EntityManager.GetComponentData<Lane>(lane);
-                    buildingNodes.Add(path.m_StartNode.GetOwnerIndex());
-                    buildingNodes.Add(path.m_MiddleNode.GetOwnerIndex());
-                    buildingNodes.Add(path.m_EndNode.GetOwnerIndex());
+                    if (path.m_StartNode.GetOwnerIndex() > 0)
+                        buildingNodes.Add(path.m_StartNode.GetOwnerIndex());
+                    if (path.m_MiddleNode.GetOwnerIndex() > 0)
+                        buildingNodes.Add(path.m_MiddleNode.GetOwnerIndex());
+                    if (path.m_EndNode.GetOwnerIndex() > 0)
+                        buildingNodes.Add(path.m_EndNode.GetOwnerIndex());
                 }
             var sidesByTarget = new Dictionary<int, List<SideAccess>>();
             using (var sides = sideConnections.ToEntityArray(Allocator.Temp))
                 foreach (Entity side in sides)
                 {
+                    // Our own generated exits also carry SideConnection.
+                    if (EntityManager.HasComponent<TurnLaneRoadsideExit>(side)) continue;
                     var car = EntityManager.GetComponentData<Game.Net.CarLane>(side);
                     if ((car.m_Flags & CarLaneFlags.SideConnection) == 0 ||
                         (car.m_BlockageStart == 0 && car.m_BlockageEnd == byte.MaxValue))
