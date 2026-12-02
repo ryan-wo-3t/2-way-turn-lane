@@ -27,4 +27,21 @@ namespace Twtl.Mod.RoadBuilderIntegration
         public Entity OriginalTurn;
         public Entity Node;
     }
+
+    /// <summary>A short approach to a verified building parking entrance.</summary>
+    public struct TurnLaneRoadsideEntry : IComponentData
+    {
+        public Entity Center;
+        public Entity Source;
+        public Entity Parking;
+        public Entity Edge;
+    }
+
+    /// <summary>A center-to-property turn ending at a native parking access node.</summary>
+    public struct TurnLaneRoadsideExit : IComponentData
+    {
+        public Entity Center;
+        public Entity Parking;
+        public Entity Edge;
+    }
 }

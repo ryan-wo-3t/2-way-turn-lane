@@ -308,33 +308,43 @@ namespace Twtl.Mod.RoadBuilderIntegration
 
         private bool IsOnEntry(CarCurrentLane current, Entity center)
         {
-            if (EntityManager.HasComponent<TurnLaneEntry>(current.m_Lane) &&
-                EntityManager.GetComponentData<TurnLaneEntry>(current.m_Lane).Center == center)
+            if (TryGetEntrySource(current.m_Lane, center, out _))
                 return true;
             return current.m_ChangeLane != Entity.Null &&
-                EntityManager.HasComponent<TurnLaneEntry>(current.m_ChangeLane) &&
-                EntityManager.GetComponentData<TurnLaneEntry>(current.m_ChangeLane).Center == center;
+                TryGetEntrySource(current.m_ChangeLane, center, out _);
+        }
+
+        private bool TryGetEntrySource(Entity lane, Entity center, out Entity source)
+        {
+            source = Entity.Null;
+            if (lane == Entity.Null || !EntityManager.Exists(lane)) return false;
+            if (EntityManager.HasComponent<TurnLaneEntry>(lane))
+            {
+                var entry = EntityManager.GetComponentData<TurnLaneEntry>(lane);
+                source = entry.Source;
+                return entry.Center == center;
+            }
+            if (!EntityManager.HasComponent<TurnLaneRoadsideEntry>(lane)) return false;
+            var roadside = EntityManager.GetComponentData<TurnLaneRoadsideEntry>(lane);
+            source = roadside.Source;
+            return roadside.Center == center;
         }
 
         private bool CanApproachCenter(CarCurrentLane current,
             DynamicBuffer<CarNavigationLane> navigation, int centerIndex, Entity center)
         {
             if (centerIndex < 0 || centerIndex > 2) return false;
-            bool onEntry = EntityManager.HasComponent<TurnLaneEntry>(current.m_Lane) &&
-                EntityManager.GetComponentData<TurnLaneEntry>(current.m_Lane).Center == center;
+            bool onEntry = TryGetEntrySource(current.m_Lane, center, out _);
             bool changingToEntry = current.m_ChangeLane != Entity.Null &&
-                EntityManager.HasComponent<TurnLaneEntry>(current.m_ChangeLane) &&
-                EntityManager.GetComponentData<TurnLaneEntry>(current.m_ChangeLane).Center == center &&
-                EntityManager.GetComponentData<TurnLaneEntry>(current.m_ChangeLane).Source == current.m_Lane;
+                TryGetEntrySource(current.m_ChangeLane, center, out Entity changingSource) &&
+                changingSource == current.m_Lane;
             bool hasEntry = onEntry || changingToEntry;
             for (int i = 0; i < centerIndex; i++)
             {
                 Entity step = navigation[i].m_Lane;
                 if (step == current.m_Lane) continue;
-                if (!EntityManager.HasComponent<TurnLaneEntry>(step)) return false;
-                var entry = EntityManager.GetComponentData<TurnLaneEntry>(step);
-                if (entry.Center != center ||
-                    (entry.Source != current.m_Lane && current.m_ChangeLane != step)) return false;
+                if (!TryGetEntrySource(step, center, out Entity source) ||
+                    (source != current.m_Lane && current.m_ChangeLane != step)) return false;
                 hasEntry = true;
             }
             // A car may not enter laterally from an ordinary lane by naming
@@ -371,6 +381,17 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     if (travelled <= 0 || travelled > options.UrgentExitDistance ||
                         !EntityManager.Exists(step.m_Lane) ||
                         !EntityManager.HasComponent<Curve>(step.m_Lane)) return false;
+                    if (EntityManager.HasComponent<TurnLaneRoadsideExit>(step.m_Lane))
+                    {
+                        var roadside = EntityManager.GetComponentData<TurnLaneRoadsideExit>(step.m_Lane);
+                        bool valid = roadside.Center == center &&
+                            i + 1 < navigation.Length &&
+                            navigation[i + 1].m_Lane == roadside.Parking &&
+                            EntityManager.Exists(roadside.Parking) &&
+                            EntityManager.HasComponent<ParkingLane>(roadside.Parking);
+                        if (valid) { min = start * length; max = end * length; }
+                        return valid;
+                    }
                     if (EntityManager.HasComponent<NodeLane>(step.m_Lane) &&
                         EntityManager.HasComponent<Game.Net.CarLane>(step.m_Lane))
                     {
