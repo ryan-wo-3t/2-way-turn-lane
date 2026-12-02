@@ -751,7 +751,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
             if (!parkingByEdge.TryGetValue(edge, out List<Entity> parkingLanesOnEdge))
                 return 0;
             var centerCurve = EntityManager.GetComponentData<Curve>(centerEntity);
-            if (centerCurve.m_Length < 35f) return 0;
+            if (centerCurve.m_Length < 25f) return 0;
             var centerPath = EntityManager.GetComponentData<Lane>(centerEntity);
             int count = 0;
             foreach (Entity parking in parkingLanesOnEdge)
@@ -780,7 +780,13 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 if (math.abs(cross) < 2f) continue;
                 int direction = (cityConfiguration.leftHandTraffic ? cross < 0f : cross > 0f)
                     ? 1 : -1;
-                float approach = math.min(25f, (float)options.TransitionLength);
+                float upstream = (direction > 0 ? centerExitPosition :
+                    1f - centerExitPosition) * centerCurve.m_Length;
+                // Short road pieces cannot fit the full junction approach.
+                // Keep at least 15 m, while leaving room before the edge end.
+                float approach = math.min(25f,
+                    math.min((float)options.TransitionLength, upstream * 0.8f));
+                if (approach < 15f) continue;
                 Entity source = FindInnerRoadsideApproach(edge, centerEntity,
                     centerExitPosition, direction, approach);
                 if (source == Entity.Null) continue;
