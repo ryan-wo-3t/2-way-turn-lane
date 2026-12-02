@@ -2,6 +2,7 @@
 
 ## Unreleased development — 2026-12-01
 
+- Add dynamic building parking access turns for eligible middle road pieces, including shorter approaches where the edge length requires them. Compile and deploy against installed CS2 1.6.4f1; live traffic behavior awaits testing.
 - Add asphalt to the native shared section without creating another drivable lane.
 - Add short center entries and verified left-junction exits; replace an ordinary left turn only when its exact source has a native graph route through the center.
 - Add route-aware spatial claims, occupancy reconciliation, approach speed control, and conservative handling of conflicting claims.

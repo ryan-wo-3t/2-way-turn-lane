@@ -2,6 +2,10 @@
 
 > Dated local evidence, not the current feature list. [ARCHITECTURE.md](ARCHITECTURE.md) describes active code, and [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) records the unresolved live tests.
 
+## Driveway access build, 2026-12-01
+
+Commits `6ca40fe`, `ea679b4`, and `6846722` added dynamic building parking access turns and guarded against stopping ordinary traffic for an invalid generated property route. The official local build and Unity IL/Burst postprocessing completed against installed CS2 1.6.4f1 and Road Builder 0.8.0.0 with zero warnings and errors. The build was deployed with CS2 closed. The first live launch attempt failed because Windows denied both available computer-control methods with `GetCursorPos failed: Access is denied (0x80070005)`. No new game result follows from this build yet; Bonham traffic and graph reachability still need checking.
+
 ## Bonham integrated run, 2026-12-01
 
 The previously deployed `6541631` code loaded in CS2 1.6.4f1 under `2wtl - dev` using the latest Bonham autosave, not the named `TWTL Traffic Test` save. The mod registered its Road Builder shared center and asphalt. Its log reported a 30 m generated entry, one controlled open center `Entity(53689:1)`, one rerouted ordinary left connector, and a second 48.3 m center `Entity(53692:1)` closed because no matching legal left exit was found. The road overlay showed the center graph path. A selected eastbound sedan displayed a planned path into the center approach and left toward the north branch; it stayed queued for at least 20 in-game minutes and later disappeared from view. No screenshot or occupancy record established that it drove on the center or completed the turn. Dense queues at both corridor ends were visible, but their cause was not isolated. No opposing-car braking or separation was observed. The live run therefore remains a failed acceptance check, not a verified turn.
