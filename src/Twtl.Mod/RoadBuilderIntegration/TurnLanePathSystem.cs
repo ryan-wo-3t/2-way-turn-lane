@@ -59,6 +59,9 @@ namespace Twtl.Mod.RoadBuilderIntegration
         private readonly Dictionary<Entity, List<Entity>> inboundBuildingSidesByEdge = new Dictionary<Entity, List<Entity>>();
         private readonly HashSet<Entity> touchedCenters = new HashSet<Entity>();
         private readonly HashSet<Entity> wantedDirectGates = new HashSet<Entity>();
+        private readonly HashSet<Entity> reportedClosedCenters = new HashSet<Entity>();
+        private int lastIndexedParkingCount = -1;
+        private int lastIndexedSideCount = -1;
         private readonly TwtlOptions options = new TwtlOptions();
 
         private readonly struct EntryKey : IEquatable<EntryKey>
@@ -264,6 +267,9 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 graphRetryFrames = 0;
                 unsafeRoadPrefabs.Clear();
                 drivableRoadPrefabs.Clear();
+                reportedClosedCenters.Clear();
+                lastIndexedParkingCount = -1;
+                lastIndexedSideCount = -1;
             }
             if (World.GetExistingSystemManaged<PrefabSystem>() == null) return;
             // A road edit can regenerate its junction connectors without also
@@ -372,11 +378,12 @@ namespace Twtl.Mod.RoadBuilderIntegration
                             int parkingCandidates = parkingByEdge.TryGetValue(
                                 EntityManager.GetComponentData<Owner>(lane).m_Owner,
                                 out List<ParkingAccess> access) ? access.Count : 0;
-                            Mod.Log.Warn($"[SAFETY] V3 center {lane} has no verified left-turn exit; center path closed " +
-                                $"(building parking candidates={parkingCandidates}; " +
-                                $"length={EntityManager.GetComponentData<Curve>(lane).m_Length:0.0}; " +
-                                $"start node={gate.StartMatched}, approach={startDiscovery.HasApproach}, legal={startDiscovery.Legal}, aligned={startDiscovery.Aligned}; " +
-                                $"end node={gate.EndMatched}, approach={endDiscovery.HasApproach}, legal={endDiscovery.Legal}, aligned={endDiscovery.Aligned}).");
+                            if (reportedClosedCenters.Add(lane))
+                                Mod.Log.Warn($"[SAFETY] V3 center {lane} has no verified left-turn exit; center path closed " +
+                                    $"(building parking candidates={parkingCandidates}; " +
+                                    $"length={EntityManager.GetComponentData<Curve>(lane).m_Length:0.0}; " +
+                                    $"start node={gate.StartMatched}, approach={startDiscovery.HasApproach}, legal={startDiscovery.Legal}, aligned={startDiscovery.Aligned}; " +
+                                    $"end node={gate.EndMatched}, approach={endDiscovery.HasApproach}, legal={endDiscovery.Legal}, aligned={endDiscovery.Aligned}).");
                         }
                         else
                         {
@@ -388,6 +395,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                                 if (CloseLane(lane)) uncertainPrototypesClosed++;
                                 continue;
                             }
+                            reportedClosedCenters.Remove(lane);
                             PrepareControlledLane(lane, gate.OpenExits);
                             if (startReady) gatedDirectTurns += GateDirectLeftTurns(lane, true);
                             if (endReady) gatedDirectTurns += GateDirectLeftTurns(lane, false);
@@ -884,7 +892,12 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 foreach (var group in parkingByEdge.Values) count += group.Count;
                 int sides = 0;
                 foreach (var group in inboundBuildingSidesByEdge.Values) sides += group.Count;
-                Mod.Log.Info($"[TURN-LANE] Indexed {count} building parking accesses and {sides} inbound building connectors.");
+                if (count != lastIndexedParkingCount || sides != lastIndexedSideCount)
+                {
+                    Mod.Log.Info($"[TURN-LANE] Indexed {count} building parking accesses and {sides} inbound building connectors.");
+                    lastIndexedParkingCount = count;
+                    lastIndexedSideCount = sides;
+                }
             }
         }
 
