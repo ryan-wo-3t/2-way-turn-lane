@@ -213,6 +213,21 @@ namespace Twtl.Mod.RoadBuilderIntegration
 
                     bool hasTurnSpace = TryGetTurnSpace(navigation, centerIndex,
                         center, out float min, out float max);
+                    if (!hasTurnSpace)
+                    {
+                        // A graph node at a building access can also reach an
+                        // ordinary lane. Never stop a through vehicle on the
+                        // main road because it planned that invalid shortcut.
+                        // Only a car already committed to our short connector
+                        // needs to wait while native pathfinding replaces it.
+                        if (!IsOnEntry(current, center)) continue;
+                        if (EntityManager.HasComponent<Game.Pathfind.PathOwner>(vehicle))
+                        {
+                            var owner = EntityManager.GetComponentData<Game.Pathfind.PathOwner>(vehicle);
+                            owner.m_State |= Game.Pathfind.PathFlags.Obsolete;
+                            EntityManager.SetComponentData(vehicle, owner);
+                        }
+                    }
                     if (hasTurnSpace)
                     {
                         float length = EntityManager.GetComponentData<Curve>(center).m_Length;
