@@ -2,9 +2,15 @@
 
 > Historical sequence of experiments. For the active implementation and latest limitations, read [ARCHITECTURE.md](ARCHITECTURE.md) and [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md). Some controls and fixtures described below were removed.
 
+## Layout validation and driveway retest, 2026-12-02
+
+The installed CS2 1.6.4f1 and Road Builder 0.8.0.0 build now accepts an unequal number of direct travel sections on the two sides of exactly one TWTL section. It still requires the known car section type, the correct direction on each side, and only optional outer sidewalk and parking sections. The official Unity IL/Burst build passed with zero warnings and errors. An asymmetric road has not yet been placed for a live test.
+
+The previous native `LaneConnection` correction was deployed and loaded in Bonham. The live log indexed 85 building parking accesses and 305 inbound building connectors citywide, but neither TWTL center acquired a roadside turn. The 48.3 m center remained closed for lack of a verified exit; the adjoining center retained its junction entry. Nearby commercial buildings did not yield a verified vehicle entrance on that road edge. The game was exited without saving the attempted building edits.
+
 ## Bonham driveway route correction, 2026-12-01
 
-The next routing revision gives generated roadside entry and exit connectors native `LaneConnection` metadata, matching the already connected junction entry. The exit metadata joins the same 10% point on the destination lane as its path node. This compiled against installed CS2 1.6.4f1 and Road Builder 0.8.0.0 and passed official Unity IL/Burst processing with zero warnings and errors. It has not been deployed or live-tested; compilation alone does not establish driveway reachability or safe opposing traffic.
+The next routing revision gives generated roadside entry and exit connectors native `LaneConnection` metadata, matching the already connected junction entry. The exit metadata joins the same 10% point on the destination lane as its path node. This compiled against installed CS2 1.6.4f1 and Road Builder 0.8.0.0 and passed official Unity IL/Burst processing with zero warnings and errors. The subsequent live retest is recorded above; it did not establish driveway reachability or safe opposing traffic.
 
 In the disposable Bonham city, low-density residential zoning on the top side of Honeysuckle Lane did not grow at this location. Low-density commercial zoning did grow and the live mod log increased from 305 to 320 indexed native side connectors. It prepared 25 and 15 building access routes on the two center edge lanes. A selected hatchback destined for 125 Lake Street showed a route preview looping through the center and then continuing on the road. Several vehicles stayed clustered at the loop while other traffic moved. Turning off the road path preview removed the blue overlay; it did not establish that the cluster was harmless. The user reported saving the current state as `TWTL Traffic Test`, but the next load menu still listed that entry with its older November 30 timestamp. The newest visible named entry was `Bonham twtl driveway test` at December 1 22:23; that is the save loaded for the retest. The exact state of the `TWTL Traffic Test` entry needs confirmation.
 

@@ -616,10 +616,16 @@ namespace Twtl.Mod.RoadBuilderIntegration
         private static bool IsSimpleRoadConfig(INetworkConfig? config)
         {
             if (config?.Category != RoadCategory.Road || config.Lanes == null ||
-                config.Lanes.Count < 3 || config.Lanes.Count % 2 == 0) return false;
-            int center = config.Lanes.Count / 2;
-            if (config.Lanes[center].SectionPrefabName != TurnLanePrefabSystem.PrefabName ||
-                config.Lanes[center].Invert ||
+                config.Lanes.Count < 3) return false;
+            int center = -1;
+            for (int i = 0; i < config.Lanes.Count; i++)
+                if (config.Lanes[i].SectionPrefabName == TurnLanePrefabSystem.PrefabName)
+                {
+                    if (center >= 0) return false;
+                    center = i;
+                }
+            if (center <= 0 || center >= config.Lanes.Count - 1) return false;
+            if (config.Lanes[center].Invert ||
                 !string.IsNullOrEmpty(config.Lanes[center].GroupPrefabName)) return false;
 
             int left = 0, right = 0;
@@ -637,7 +643,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 else if (lane.SectionPrefabName != "Sidewalk With Parking 6" ||
                     (i != 0 && i != config.Lanes.Count - 1)) return false;
             }
-            return left > 0 && right > 0 && left == right;
+            return left > 0 && right > 0;
         }
 
         private JunctionGateResult GateJunctionConnections(Entity centerEntity, HashSet<Entity> visited)
