@@ -401,9 +401,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         var roadside = EntityManager.GetComponentData<TurnLaneRoadsideExit>(step.m_Lane);
                         bool valid = roadside.Center == center &&
                             i + 1 < navigation.Length &&
-                            navigation[i + 1].m_Lane == roadside.Parking &&
-                            EntityManager.Exists(roadside.Parking) &&
-                            EntityManager.HasComponent<ParkingLane>(roadside.Parking);
+                            IsPropertyContinuation(roadside.Destination,
+                                navigation[i + 1].m_Lane);
                         if (valid) { min = start * length; max = end * length; }
                         return valid;
                     }
@@ -443,6 +442,37 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 end = Math.Max(end, Math.Max(step.m_CurvePosition.x, step.m_CurvePosition.y));
             }
             return false;
+        }
+
+        private bool IsPropertyContinuation(Entity destination, Entity next)
+        {
+            if (!EntityManager.Exists(destination) || !EntityManager.Exists(next))
+                return false;
+            if (EntityManager.HasComponent<ParkingLane>(destination))
+                return next == destination;
+            if (!EntityManager.HasComponent<Game.Net.CarLane>(destination) ||
+                !EntityManager.HasComponent<Lane>(destination) ||
+                !EntityManager.HasComponent<Lane>(next) ||
+                !EntityManager.HasComponent<Owner>(next)) return false;
+            var car = EntityManager.GetComponentData<Game.Net.CarLane>(destination);
+            if ((car.m_Flags & Game.Net.CarLaneFlags.SideConnection) == 0 ||
+                !IsBuildingOwned(EntityManager.GetComponentData<Owner>(next).m_Owner))
+                return false;
+            var access = EntityManager.GetComponentData<Lane>(destination);
+            var target = EntityManager.GetComponentData<Lane>(next);
+            return target.m_StartNode.OwnerEquals(access.m_EndNode) ||
+                target.m_MiddleNode.OwnerEquals(access.m_EndNode);
+        }
+
+        private bool IsBuildingOwned(Entity owner)
+        {
+            int depth = 0;
+            while (EntityManager.Exists(owner) &&
+                !EntityManager.HasComponent<Game.Buildings.Building>(owner) &&
+                EntityManager.HasComponent<Owner>(owner) && depth++ < 8)
+                owner = EntityManager.GetComponentData<Owner>(owner).m_Owner;
+            return EntityManager.Exists(owner) &&
+                EntityManager.HasComponent<Game.Buildings.Building>(owner);
         }
 
         private bool IsLeftOfTravel(Entity center, CarNavigationLane centerStep,

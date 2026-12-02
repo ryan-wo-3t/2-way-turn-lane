@@ -32,6 +32,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
         private EntityQuery changedJunctionLanes;
         private EntityQuery parkingLanes;
         private EntityQuery changedParkingLanes;
+        private EntityQuery sideConnections;
+        private EntityQuery buildingOwnedLanes;
         private EntityQuery generatedEntries;
         private EntityQuery generatedExits;
         private EntityQuery generatedRoadsideEntries;
@@ -53,7 +55,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
         private readonly HashSet<EntryKey> wantedEntries = new HashSet<EntryKey>();
         private readonly HashSet<ExitKey> wantedExits = new HashSet<ExitKey>();
         private readonly HashSet<RoadsideKey> wantedRoadside = new HashSet<RoadsideKey>();
-        private readonly Dictionary<Entity, List<Entity>> parkingByEdge = new Dictionary<Entity, List<Entity>>();
+        private readonly Dictionary<Entity, List<ParkingAccess>> parkingByEdge = new Dictionary<Entity, List<ParkingAccess>>();
+        private readonly Dictionary<Entity, List<Entity>> buildingSidesByEdge = new Dictionary<Entity, List<Entity>>();
         private readonly HashSet<Entity> touchedCenters = new HashSet<Entity>();
         private readonly HashSet<Entity> wantedDirectGates = new HashSet<Entity>();
         private readonly TwtlOptions options = new TwtlOptions();
@@ -93,17 +96,71 @@ namespace Twtl.Mod.RoadBuilderIntegration
         private readonly struct RoadsideKey : IEquatable<RoadsideKey>
         {
             public readonly Entity Center;
-            public readonly Entity Parking;
+            public readonly Entity Destination;
 
-            public RoadsideKey(Entity center, Entity parking)
+            public RoadsideKey(Entity center, Entity destination)
             {
                 Center = center;
-                Parking = parking;
+                Destination = destination;
             }
 
-            public bool Equals(RoadsideKey other) => Center == other.Center && Parking == other.Parking;
+            public bool Equals(RoadsideKey other) => Center == other.Center && Destination == other.Destination;
             public override bool Equals(object obj) => obj is RoadsideKey other && Equals(other);
-            public override int GetHashCode() => (Center.GetHashCode() * 397) ^ Parking.GetHashCode();
+            public override int GetHashCode() => (Center.GetHashCode() * 397) ^ Destination.GetHashCode();
+        }
+
+        private readonly struct ParkingAccess
+        {
+            public readonly Entity Parking;
+            public readonly float3 RoadPoint;
+
+            public ParkingAccess(Entity parking, float3 roadPoint)
+            {
+                Parking = parking;
+                RoadPoint = roadPoint;
+            }
+        }
+
+        private readonly struct RoadsideTarget
+        {
+            public readonly Entity Destination;
+            public readonly float3 RoadPoint;
+            public readonly float3 BuildingPoint;
+            public readonly float3 ExitPoint;
+            public readonly float3 ExitTangent;
+            public readonly PathNode ExitNode;
+            public readonly PrefabRef Prefab;
+            public readonly ushort CarriagewayGroup;
+
+            public RoadsideTarget(Entity destination, float3 roadPoint,
+                float3 buildingPoint, float3 exitPoint, float3 exitTangent,
+                PathNode exitNode, PrefabRef prefab, ushort carriagewayGroup)
+            {
+                Destination = destination;
+                RoadPoint = roadPoint;
+                BuildingPoint = buildingPoint;
+                ExitPoint = exitPoint;
+                ExitTangent = exitTangent;
+                ExitNode = exitNode;
+                Prefab = prefab;
+                CarriagewayGroup = carriagewayGroup;
+            }
+        }
+
+        private readonly struct SideAccess
+        {
+            public readonly Entity Edge;
+            public readonly PathNode Target;
+            public readonly float3 RoadPoint;
+            public readonly float3 TargetPoint;
+
+            public SideAccess(Entity edge, PathNode target, float3 roadPoint, float3 targetPoint)
+            {
+                Edge = edge;
+                Target = target;
+                RoadPoint = roadPoint;
+                TargetPoint = targetPoint;
+            }
         }
 
         protected override void OnCreate()
@@ -145,6 +202,20 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 Any = new[] { ComponentType.ReadOnly<Created>(), ComponentType.ReadOnly<Updated>(),
                     ComponentType.ReadOnly<PathfindUpdated>() },
                 None = parking.None
+            });
+            sideConnections = GetEntityQuery(new EntityQueryDesc
+            {
+                All = new[] { ComponentType.ReadOnly<Lane>(),
+                    ComponentType.ReadOnly<Game.Net.CarLane>(),
+                    ComponentType.ReadOnly<NodeLane>(), ComponentType.ReadOnly<Owner>(),
+                    ComponentType.ReadOnly<Curve>() },
+                None = all.None
+            });
+            buildingOwnedLanes = GetEntityQuery(new EntityQueryDesc
+            {
+                All = new[] { ComponentType.ReadOnly<Lane>(),
+                    ComponentType.ReadOnly<Owner>() },
+                None = all.None
             });
             generatedEntries = GetEntityQuery(new EntityQueryDesc
             {
@@ -203,8 +274,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
             bool parkingChanged = !changedParkingLanes.IsEmptyIgnoreFilter;
             bool parkingRemoved = false;
             foreach (var key in knownRoadsideExits.Keys)
-                if (!EntityManager.Exists(key.Parking) ||
-                    EntityManager.HasComponent<Deleted>(key.Parking))
+                if (!EntityManager.Exists(key.Destination) ||
+                    EntityManager.HasComponent<Deleted>(key.Destination))
                 {
                     parkingRemoved = true;
                     break;
@@ -248,7 +319,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 foreach (Entity entry in entries)
                 {
                     var data = EntityManager.GetComponentData<TurnLaneRoadsideEntry>(entry);
-                    var key = new RoadsideKey(data.Center, data.Parking);
+                    var key = new RoadsideKey(data.Center, data.Destination);
                     if (!knownRoadsideEntries.ContainsKey(key)) knownRoadsideEntries.Add(key, entry);
                     else RetireEntry(entry, data.Edge);
                 }
@@ -256,7 +327,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 foreach (Entity exit in exits)
                 {
                     var data = EntityManager.GetComponentData<TurnLaneRoadsideExit>(exit);
-                    var key = new RoadsideKey(data.Center, data.Parking);
+                    var key = new RoadsideKey(data.Center, data.Destination);
                     if (!knownRoadsideExits.ContainsKey(key)) knownRoadsideExits.Add(key, exit);
                     else RetireEntry(exit, data.Edge);
                 }
@@ -299,8 +370,15 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         if (gate.OpenExits == 0)
                         {
                             if (CloseLane(lane)) uncertainPrototypesClosed++;
+                            int parkingCandidates = parkingByEdge.TryGetValue(
+                                EntityManager.GetComponentData<Owner>(lane).m_Owner,
+                                out List<ParkingAccess> access) ? access.Count : 0;
+                            int drivewayCandidates = buildingSidesByEdge.TryGetValue(
+                                EntityManager.GetComponentData<Owner>(lane).m_Owner,
+                                out List<Entity> sides) ? sides.Count : 0;
                             Mod.Log.Warn($"[SAFETY] V3 center {lane} has no verified left-turn exit; center path closed " +
-                                $"(length={EntityManager.GetComponentData<Curve>(lane).m_Length:0.0}; " +
+                                $"(building access candidates={parkingCandidates + drivewayCandidates}; " +
+                                $"length={EntityManager.GetComponentData<Curve>(lane).m_Length:0.0}; " +
                                 $"start node={gate.StartMatched}, approach={startDiscovery.HasApproach}, legal={startDiscovery.Legal}, aligned={startDiscovery.Aligned}; " +
                                 $"end node={gate.EndMatched}, approach={endDiscovery.HasApproach}, legal={endDiscovery.Legal}, aligned={endDiscovery.Aligned}).");
                         }
@@ -718,133 +796,238 @@ namespace Twtl.Mod.RoadBuilderIntegration
         private void IndexBuildingParking()
         {
             parkingByEdge.Clear();
+            buildingSidesByEdge.Clear();
+            var buildingNodes = new HashSet<int>();
+            using (var lanes = buildingOwnedLanes.ToEntityArray(Allocator.Temp))
+                foreach (Entity lane in lanes)
+                {
+                    if (!IsBuildingOwned(EntityManager.GetComponentData<Owner>(lane).m_Owner))
+                        continue;
+                    var path = EntityManager.GetComponentData<Lane>(lane);
+                    buildingNodes.Add(path.m_StartNode.GetOwnerIndex());
+                    buildingNodes.Add(path.m_MiddleNode.GetOwnerIndex());
+                    buildingNodes.Add(path.m_EndNode.GetOwnerIndex());
+                }
+            var sidesByTarget = new Dictionary<int, List<SideAccess>>();
+            using (var sides = sideConnections.ToEntityArray(Allocator.Temp))
+                foreach (Entity side in sides)
+                {
+                    var car = EntityManager.GetComponentData<Game.Net.CarLane>(side);
+                    if ((car.m_Flags & CarLaneFlags.SideConnection) == 0 ||
+                        (car.m_BlockageStart == 0 && car.m_BlockageEnd == byte.MaxValue))
+                        continue;
+                    Entity edge = EntityManager.GetComponentData<Owner>(side).m_Owner;
+                    if (!EntityManager.Exists(edge) ||
+                        !EntityManager.HasComponent<Game.Net.Edge>(edge)) continue;
+                    var path = EntityManager.GetComponentData<Lane>(side);
+                    if (path.m_StartNode.GetOwnerIndex() != edge.Index ||
+                        path.m_EndNode.GetOwnerIndex() == edge.Index) continue;
+                    var curve = EntityManager.GetComponentData<Curve>(side).m_Bezier;
+                    var candidate = new SideAccess(edge, path.m_EndNode,
+                        MathUtils.Position(curve, 0f), MathUtils.Position(curve, 1f));
+                    int targetIndex = path.m_EndNode.GetOwnerIndex();
+                    if (buildingNodes.Contains(targetIndex))
+                    {
+                        if (!buildingSidesByEdge.TryGetValue(edge, out List<Entity> buildingSides))
+                            buildingSidesByEdge.Add(edge, buildingSides = new List<Entity>());
+                        buildingSides.Add(side);
+                    }
+                    if (!sidesByTarget.TryGetValue(targetIndex, out List<SideAccess> list))
+                        sidesByTarget.Add(targetIndex, list = new List<SideAccess>());
+                    list.Add(candidate);
+                }
             using (var lanes = parkingLanes.ToEntityArray(Allocator.Temp))
                 foreach (Entity parking in lanes)
                 {
-                    Entity building = EntityManager.GetComponentData<Owner>(parking).m_Owner;
-                    int depth = 0;
-                    while (EntityManager.Exists(building) &&
-                        !EntityManager.HasComponent<Game.Buildings.Building>(building) &&
-                        EntityManager.HasComponent<Owner>(building) && depth++ < 8)
-                        building = EntityManager.GetComponentData<Owner>(building).m_Owner;
-                    if (!EntityManager.Exists(building) ||
-                        !EntityManager.HasComponent<Game.Buildings.Building>(building)) continue;
+                    if (!IsBuildingOwned(EntityManager.GetComponentData<Owner>(parking).m_Owner))
+                        continue;
                     var access = EntityManager.GetComponentData<LaneConnection>(parking);
                     Entity roadLane = access.m_StartLane;
                     if (!EntityManager.Exists(roadLane) ||
-                        !EntityManager.HasComponent<EdgeLane>(roadLane) ||
                         !EntityManager.HasComponent<Game.Net.CarLane>(roadLane) ||
-                        !EntityManager.HasComponent<Owner>(roadLane)) continue;
+                        !EntityManager.HasComponent<Owner>(roadLane) ||
+                        !EntityManager.HasComponent<Lane>(roadLane) ||
+                        !EntityManager.HasComponent<Curve>(roadLane)) continue;
                     var road = EntityManager.GetComponentData<Game.Net.CarLane>(roadLane);
                     if ((road.m_Flags & (CarLaneFlags.Twoway | CarLaneFlags.Forbidden |
                         CarLaneFlags.SideConnection)) != 0) continue;
-                    Entity edge = EntityManager.GetComponentData<Owner>(roadLane).m_Owner;
-                    if (!parkingByEdge.TryGetValue(edge, out List<Entity> list))
-                        parkingByEdge.Add(edge, list = new List<Entity>());
-                    list.Add(parking);
+                    Entity roadOwner = EntityManager.GetComponentData<Owner>(roadLane).m_Owner;
+                    if (EntityManager.HasComponent<EdgeLane>(roadLane) &&
+                        EntityManager.HasComponent<Game.Net.Edge>(roadOwner))
+                    {
+                        var roadCurve = EntityManager.GetComponentData<Curve>(roadLane).m_Bezier;
+                        AddParkingAccess(roadOwner, parking,
+                            MathUtils.Position(roadCurve,
+                                math.clamp(access.m_StartPosition, 0f, 1f)));
+                        continue;
+                    }
+                    var sourcePath = EntityManager.GetComponentData<Lane>(roadLane);
+                    var parkingCurve = EntityManager.GetComponentData<Curve>(parking).m_Bezier;
+                    float3 parkingStart = MathUtils.Position(parkingCurve, 0f);
+                    foreach (PathNode node in new[] { sourcePath.m_StartNode,
+                        sourcePath.m_MiddleNode, sourcePath.m_EndNode })
+                    {
+                        if (!sidesByTarget.TryGetValue(node.GetOwnerIndex(),
+                            out List<SideAccess> candidates)) continue;
+                        foreach (var side in candidates)
+                            if (side.Target.OwnerEquals(node) &&
+                                math.distance(side.TargetPoint, parkingStart) < 40f)
+                                AddParkingAccess(side.Edge, parking, side.RoadPoint);
+                    }
                 }
+            if (graphRetryFrames == 0)
+            {
+                int count = 0;
+                foreach (var group in parkingByEdge.Values) count += group.Count;
+                int sides = 0;
+                foreach (var group in buildingSidesByEdge.Values) sides += group.Count;
+                Mod.Log.Info($"[TURN-LANE] Indexed {count} building parking accesses and {sides} native driveway connectors.");
+            }
+        }
+
+        private bool IsBuildingOwned(Entity owner)
+        {
+            int depth = 0;
+            while (EntityManager.Exists(owner) &&
+                !EntityManager.HasComponent<Game.Buildings.Building>(owner) &&
+                EntityManager.HasComponent<Owner>(owner) && depth++ < 8)
+                owner = EntityManager.GetComponentData<Owner>(owner).m_Owner;
+            return EntityManager.Exists(owner) &&
+                EntityManager.HasComponent<Game.Buildings.Building>(owner);
+        }
+
+        private void AddParkingAccess(Entity edge, Entity parking, float3 roadPoint)
+        {
+            if (!parkingByEdge.TryGetValue(edge, out List<ParkingAccess> list))
+                parkingByEdge.Add(edge, list = new List<ParkingAccess>());
+            foreach (var access in list)
+                if (access.Parking == parking) return;
+            list.Add(new ParkingAccess(parking, roadPoint));
         }
 
         private int EnsureRoadsideTurns(Entity centerEntity)
         {
             Entity edge = EntityManager.GetComponentData<Owner>(centerEntity).m_Owner;
-            if (!parkingByEdge.TryGetValue(edge, out List<Entity> parkingLanesOnEdge))
-                return 0;
             var centerCurve = EntityManager.GetComponentData<Curve>(centerEntity);
             if (centerCurve.m_Length < 25f) return 0;
-            var centerPath = EntityManager.GetComponentData<Lane>(centerEntity);
             int count = 0;
-            foreach (Entity parking in parkingLanesOnEdge)
-            {
-                var access = EntityManager.GetComponentData<LaneConnection>(parking);
-                Entity nativeSource = access.m_StartLane;
-                if (!EntityManager.Exists(nativeSource) ||
-                    !EntityManager.HasComponent<Curve>(nativeSource)) continue;
-                var nativeCurve = EntityManager.GetComponentData<Curve>(nativeSource);
-                float3 accessPoint = MathUtils.Position(nativeCurve.m_Bezier,
-                    math.clamp(access.m_StartPosition, 0f, 1f));
-                float distance = MathUtils.Distance(centerCurve.m_Bezier, accessPoint,
-                    out float centerExitPosition);
-                if (distance > 25f || centerExitPosition < 0.08f ||
-                    centerExitPosition > 0.92f) continue;
-
-                var parkingCurve = EntityManager.GetComponentData<Curve>(parking);
-                float3 target = MathUtils.Position(parkingCurve.m_Bezier, 0.5f);
-                float3 centerPoint = MathUtils.Position(centerCurve.m_Bezier, centerExitPosition);
-                float2 along = math.normalizesafe(
-                    MathUtils.Tangent(centerCurve.m_Bezier, centerExitPosition).xz);
-                float2 aside = target.xz - centerPoint.xz;
-                if (math.lengthsq(along) < 0.5f || math.length(aside) > 40f)
-                    continue;
-                float cross = along.x * aside.y - along.y * aside.x;
-                if (math.abs(cross) < 2f) continue;
-                int direction = (cityConfiguration.leftHandTraffic ? cross < 0f : cross > 0f)
-                    ? 1 : -1;
-                float upstream = (direction > 0 ? centerExitPosition :
-                    1f - centerExitPosition) * centerCurve.m_Length;
-                // Short road pieces cannot fit the full junction approach.
-                // Keep at least 15 m, while leaving room before the edge end.
-                float approach = math.min(25f,
-                    math.min((float)options.TransitionLength, upstream * 0.8f));
-                if (approach < 15f) continue;
-                Entity source = FindInnerRoadsideApproach(edge, centerEntity,
-                    centerExitPosition, direction, approach);
-                if (source == Entity.Null) continue;
-                var sourceCurve = EntityManager.GetComponentData<Curve>(source);
-                MathUtils.Distance(sourceCurve.m_Bezier, centerPoint,
-                    out float sourceAtExit);
-                float sourceEntryPosition = sourceAtExit - approach / sourceCurve.m_Length;
-                float centerEntryPosition = centerExitPosition -
-                    direction * 0.6f * approach / centerCurve.m_Length;
-                if (sourceEntryPosition < 0.05f || sourceEntryPosition > 0.95f ||
-                    centerEntryPosition < 0.05f || centerEntryPosition > 0.95f)
-                    continue;
-
-                float3 from = MathUtils.Position(sourceCurve.m_Bezier, sourceEntryPosition);
-                float3 centerEntry = MathUtils.Position(centerCurve.m_Bezier,
-                    centerEntryPosition);
-                float3 fromTangent = math.normalizesafe(
-                    MathUtils.Tangent(sourceCurve.m_Bezier, sourceEntryPosition));
-                float3 entryTangent = math.normalizesafe(
-                    MathUtils.Tangent(centerCurve.m_Bezier, centerEntryPosition)) * direction;
-                if (math.lengthsq(fromTangent) < 0.5f ||
-                    math.lengthsq(entryTangent) < 0.5f ||
-                    math.distance(from, centerEntry) > 30f) continue;
-                var entryCurve = new Curve
+            if (parkingByEdge.TryGetValue(edge, out List<ParkingAccess> parkingLanesOnEdge))
+                foreach (var parkingAccess in parkingLanesOnEdge)
                 {
-                    m_Bezier = NetUtils.FitCurve(from, fromTangent,
-                        -entryTangent, centerEntry)
-                };
-                entryCurve.m_Length = MathUtils.Length(entryCurve.m_Bezier);
-                if (entryCurve.m_Length < 5f || entryCurve.m_Length > 40f) continue;
-
-                float3 parkingStart = MathUtils.Position(parkingCurve.m_Bezier, 0f);
-                float3 exitTangent = math.normalizesafe(
-                    MathUtils.Tangent(centerCurve.m_Bezier, centerExitPosition)) * direction;
-                float3 parkingTangent = math.normalizesafe(
-                    MathUtils.Tangent(parkingCurve.m_Bezier, 0f));
-                if (math.lengthsq(parkingTangent) < 0.5f ||
-                    math.distance(centerPoint, parkingStart) > 45f) continue;
-                var exitCurve = new Curve
+                    Entity parking = parkingAccess.Parking;
+                    var access = EntityManager.GetComponentData<LaneConnection>(parking);
+                    Entity nativeSource = access.m_StartLane;
+                    if (!EntityManager.Exists(nativeSource) ||
+                        !EntityManager.HasComponent<Lane>(nativeSource)) continue;
+                    var parkingCurve = EntityManager.GetComponentData<Curve>(parking).m_Bezier;
+                    var roadPath = EntityManager.GetComponentData<Lane>(nativeSource);
+                    var roadCar = EntityManager.GetComponentData<Game.Net.CarLane>(nativeSource);
+                    var target = new RoadsideTarget(parking, parkingAccess.RoadPoint,
+                        MathUtils.Position(parkingCurve, 0.5f),
+                        MathUtils.Position(parkingCurve, 0f),
+                        math.normalizesafe(MathUtils.Tangent(parkingCurve, 0f)),
+                        new PathNode(roadPath.m_MiddleNode, access.m_StartPosition),
+                        EntityManager.GetComponentData<PrefabRef>(centerEntity),
+                        roadCar.m_CarriagewayGroup);
+                    if (EnsureRoadsideTurn(centerEntity, edge, centerCurve, target)) count++;
+                }
+            if (buildingSidesByEdge.TryGetValue(edge, out List<Entity> sides))
+                foreach (Entity side in sides)
                 {
-                    m_Bezier = NetUtils.FitCurve(centerPoint, exitTangent,
-                        -parkingTangent, parkingStart)
-                };
-                exitCurve.m_Length = MathUtils.Length(exitCurve.m_Bezier);
-                if (exitCurve.m_Length < 3f || exitCurve.m_Length > 60f) continue;
-
-                var key = new RoadsideKey(centerEntity, parking);
-                Entity entry = EnsureRoadsideEntry(key, edge, source, parking,
-                    centerPath, sourceEntryPosition, centerEntryPosition, entryCurve);
-                Entity exit = EnsureRoadsideExit(key, edge, parking,
-                    centerPath, centerExitPosition, access, exitCurve);
-                if (entry == Entity.Null || exit == Entity.Null) continue;
-                wantedRoadside.Add(key);
-                count++;
-            }
+                    if (!EntityManager.Exists(side) || EntityManager.HasComponent<Deleted>(side))
+                        continue;
+                    var path = EntityManager.GetComponentData<Lane>(side);
+                    var curve = EntityManager.GetComponentData<Curve>(side).m_Bezier;
+                    var car = EntityManager.GetComponentData<Game.Net.CarLane>(side);
+                    var target = new RoadsideTarget(side,
+                        MathUtils.Position(curve, 0f), MathUtils.Position(curve, 1f),
+                        MathUtils.Position(curve, 1f),
+                        math.normalizesafe(MathUtils.Tangent(curve, 1f)),
+                        path.m_EndNode, EntityManager.GetComponentData<PrefabRef>(side),
+                        car.m_CarriagewayGroup);
+                    if (EnsureRoadsideTurn(centerEntity, edge, centerCurve, target)) count++;
+                }
             if (count != 0)
                 Mod.Log.Info($"[TURN-LANE] Prepared {count} building left-turn access routes on center {centerEntity}.");
             return count;
+        }
+
+        private bool EnsureRoadsideTurn(Entity centerEntity, Entity edge,
+            Curve centerCurve, RoadsideTarget target)
+        {
+            float distance = MathUtils.Distance(centerCurve.m_Bezier,
+                target.RoadPoint, out float centerExitPosition);
+            if (distance > 25f || centerExitPosition < 0.08f ||
+                centerExitPosition > 0.92f) return false;
+            float3 centerPoint = MathUtils.Position(centerCurve.m_Bezier, centerExitPosition);
+            float2 along = math.normalizesafe(
+                MathUtils.Tangent(centerCurve.m_Bezier, centerExitPosition).xz);
+            float2 aside = target.BuildingPoint.xz - centerPoint.xz;
+            if (math.lengthsq(along) < 0.5f || math.length(aside) > 40f)
+                return false;
+            float cross = along.x * aside.y - along.y * aside.x;
+            if (math.abs(cross) < 2f) return false;
+            int direction = (cityConfiguration.leftHandTraffic ? cross < 0f : cross > 0f)
+                ? 1 : -1;
+            float upstream = (direction > 0 ? centerExitPosition :
+                1f - centerExitPosition) * centerCurve.m_Length;
+            // Short road pieces cannot fit the full junction approach.
+            // Keep at least 15 m, while leaving room before the edge end.
+            float approach = math.min(25f,
+                math.min((float)options.TransitionLength, upstream * 0.8f));
+            if (approach < 15f) return false;
+            Entity source = FindInnerRoadsideApproach(edge, centerEntity,
+                centerExitPosition, direction, approach);
+            if (source == Entity.Null) return false;
+            var sourceCurve = EntityManager.GetComponentData<Curve>(source);
+            MathUtils.Distance(sourceCurve.m_Bezier, centerPoint,
+                out float sourceAtExit);
+            float sourceEntryPosition = sourceAtExit - approach / sourceCurve.m_Length;
+            float centerEntryPosition = centerExitPosition -
+                direction * 0.6f * approach / centerCurve.m_Length;
+            if (sourceEntryPosition < 0.05f || sourceEntryPosition > 0.95f ||
+                centerEntryPosition < 0.05f || centerEntryPosition > 0.95f)
+                return false;
+
+            float3 from = MathUtils.Position(sourceCurve.m_Bezier, sourceEntryPosition);
+            float3 centerEntry = MathUtils.Position(centerCurve.m_Bezier,
+                centerEntryPosition);
+            float3 fromTangent = math.normalizesafe(
+                MathUtils.Tangent(sourceCurve.m_Bezier, sourceEntryPosition));
+            float3 entryTangent = math.normalizesafe(
+                MathUtils.Tangent(centerCurve.m_Bezier, centerEntryPosition)) * direction;
+            if (math.lengthsq(fromTangent) < 0.5f ||
+                math.lengthsq(entryTangent) < 0.5f ||
+                math.distance(from, centerEntry) > 30f) return false;
+            var entryCurve = new Curve
+            {
+                m_Bezier = NetUtils.FitCurve(from, fromTangent,
+                    -entryTangent, centerEntry)
+            };
+            entryCurve.m_Length = MathUtils.Length(entryCurve.m_Bezier);
+            if (entryCurve.m_Length < 5f || entryCurve.m_Length > 40f) return false;
+
+            float3 exitTangent = math.normalizesafe(
+                MathUtils.Tangent(centerCurve.m_Bezier, centerExitPosition)) * direction;
+            if (math.lengthsq(target.ExitTangent) < 0.5f ||
+                math.distance(centerPoint, target.ExitPoint) > 45f) return false;
+            var exitCurve = new Curve
+            {
+                m_Bezier = NetUtils.FitCurve(centerPoint, exitTangent,
+                    -target.ExitTangent, target.ExitPoint)
+            };
+            exitCurve.m_Length = MathUtils.Length(exitCurve.m_Bezier);
+            if (exitCurve.m_Length < 3f || exitCurve.m_Length > 60f) return false;
+
+            var key = new RoadsideKey(centerEntity, target.Destination);
+            var centerPath = EntityManager.GetComponentData<Lane>(centerEntity);
+            Entity entry = EnsureRoadsideEntry(key, edge, source, target.Destination,
+                centerPath, sourceEntryPosition, centerEntryPosition, entryCurve);
+            Entity exit = EnsureRoadsideExit(key, edge, centerPath,
+                centerExitPosition, target, exitCurve);
+            if (entry == Entity.Null || exit == Entity.Null) return false;
+            wantedRoadside.Add(key);
+            return true;
         }
 
         private Entity FindInnerRoadsideApproach(Entity edge, Entity centerEntity,
@@ -890,7 +1073,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
         }
 
         private Entity EnsureRoadsideEntry(RoadsideKey key, Entity edge, Entity source,
-            Entity parking, Lane centerPath, float sourcePosition,
+            Entity destination, Lane centerPath, float sourcePosition,
             float centerPosition, Curve curve)
         {
             if (!knownRoadsideEntries.TryGetValue(key, out Entity entry) ||
@@ -908,7 +1091,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 {
                     Center = key.Center,
                     Source = source,
-                    Parking = parking,
+                    Destination = destination,
                     Edge = edge
                 });
                 EntityManager.AddComponent<Created>(entry);
@@ -923,7 +1106,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 {
                     Center = key.Center,
                     Source = source,
-                    Parking = parking,
+                    Destination = destination,
                     Edge = edge
                 });
             }
@@ -952,18 +1135,14 @@ namespace Twtl.Mod.RoadBuilderIntegration
             return entry;
         }
 
-        private Entity EnsureRoadsideExit(RoadsideKey key, Entity edge, Entity parking,
-            Lane centerPath, float centerPosition, LaneConnection access, Curve curve)
+        private Entity EnsureRoadsideExit(RoadsideKey key, Entity edge,
+            Lane centerPath, float centerPosition, RoadsideTarget target, Curve curve)
         {
-            Entity nativeSource = access.m_StartLane;
-            if (!EntityManager.Exists(nativeSource) ||
-                !EntityManager.HasComponent<Lane>(nativeSource)) return Entity.Null;
             if (!knownRoadsideExits.TryGetValue(key, out Entity exit) ||
                 !EntityManager.Exists(exit) || EntityManager.HasComponent<Deleted>(exit))
             {
                 exit = EntityManager.CreateEntity();
-                EntityManager.AddComponentData(exit,
-                    EntityManager.GetComponentData<PrefabRef>(key.Center));
+                EntityManager.AddComponentData(exit, target.Prefab);
                 EntityManager.AddComponentData(exit, new Owner { m_Owner = edge });
                 EntityManager.AddComponentData(exit, default(NodeLane));
                 EntityManager.AddComponentData(exit, default(Lane));
@@ -972,7 +1151,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 EntityManager.AddComponentData(exit, new TurnLaneRoadsideExit
                 {
                     Center = key.Center,
-                    Parking = parking,
+                    Destination = target.Destination,
                     Edge = edge
                 });
                 EntityManager.AddComponent<Created>(exit);
@@ -986,19 +1165,15 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 EntityManager.SetComponentData(exit, new TurnLaneRoadsideExit
                 {
                     Center = key.Center,
-                    Parking = parking,
+                    Destination = target.Destination,
                     Edge = edge
                 });
             }
-            var roadPath = EntityManager.GetComponentData<Lane>(nativeSource);
             EntityManager.SetComponentData(exit, new Lane
             {
                 m_StartNode = new PathNode(centerPath.m_MiddleNode, centerPosition),
                 m_MiddleNode = new PathNode(exit, (ushort)0),
-                // The installed LanesModifiedSystem resolves the parking lane's
-                // start through this same native LaneConnection road node.
-                m_EndNode = new PathNode(roadPath.m_MiddleNode,
-                    access.m_StartPosition)
+                m_EndNode = target.ExitNode
             });
             EntityManager.SetComponentData(exit, curve);
             var car = EntityManager.GetComponentData<Game.Net.CarLane>(exit);
@@ -1008,8 +1183,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
             car.m_SpeedLimit = car.m_DefaultSpeedLimit = (float)options.SpeedLimit;
             car.m_BlockageStart = byte.MaxValue;
             car.m_BlockageEnd = 0;
-            car.m_CarriagewayGroup = EntityManager.GetComponentData<Game.Net.CarLane>(nativeSource)
-                .m_CarriagewayGroup;
+            car.m_CarriagewayGroup = target.CarriagewayGroup;
             EntityManager.SetComponentData(exit, car);
             if (!EntityManager.HasComponent<Created>(exit) &&
                 !EntityManager.HasComponent<Updated>(exit) &&
