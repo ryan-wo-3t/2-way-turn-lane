@@ -200,18 +200,14 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     if (center == Entity.Null) continue;
                     if (!CanApproachCenter(current, navigation, centerIndex, center))
                     {
-                        // A route can appear in lookahead long before the
-                        // car reaches its turn pocket. Braking there would
-                        // prevent it from ever reaching the admission zone.
-                        bool imminent = current.m_ChangeLane == center ||
-                            (centerIndex <= 2 && RemainingOnLane(current) <=
-                                (float)options.UrgentExitDistance);
-                        if (imminent)
-                        {
-                            var denied = EntityManager.GetComponentData<CarNavigation>(vehicle);
-                            denied.m_MaxSpeed = 0f;
-                            EntityManager.SetComponentData(vehicle, denied);
-                        }
+                        // Lookahead can name the center while the car is
+                        // still on a preceding road edge. Stopping it there
+                        // traps the approach and every vehicle behind it.
+                        // Only cars on our entry connector, or on its actual
+                        // source lane near the connector, receive a speed
+                        // command below. Invalid center routes are gated by
+                        // the lane graph rather than by stopping through
+                        // traffic on an ordinary lane.
                         continue;
                     }
 
