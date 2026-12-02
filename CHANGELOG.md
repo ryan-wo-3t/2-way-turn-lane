@@ -5,6 +5,7 @@
 - Add asphalt to the native shared section without creating another drivable lane.
 - Add short center entries and verified left-junction exits; replace an ordinary left turn only when its exact source has a native graph route through the center.
 - Add route-aware spatial claims, occupancy reconciliation, approach speed control, and conservative handling of conflicting claims.
+- Prioritize committed entries and the nearest waiting car when assigning center-lane claims, preventing a rear claimant from blocking the front of a queue.
 - Admit simple symmetric Road Builder layouts and close incompatible saved layouts, including edits to the legacy five-lane road.
 - Compile and postprocess against installed CS2 1.6.4f1 and Road Builder 0.8.0.0 with zero warnings and errors. Actual center turns and opposing-car behavior are still unverified; no public release is ready.
 
