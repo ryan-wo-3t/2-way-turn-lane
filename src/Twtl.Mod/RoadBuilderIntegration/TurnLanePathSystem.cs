@@ -131,19 +131,22 @@ namespace Twtl.Mod.RoadBuilderIntegration
             public readonly float3 BuildingPoint;
             public readonly float3 ExitPoint;
             public readonly float3 ExitTangent;
+            public readonly float JoinPosition;
             public readonly PathNode ExitNode;
             public readonly PrefabRef Prefab;
             public readonly ushort CarriagewayGroup;
 
             public RoadsideTarget(Entity destination, float3 roadPoint,
                 float3 buildingPoint, float3 exitPoint, float3 exitTangent,
-                PathNode exitNode, PrefabRef prefab, ushort carriagewayGroup)
+                float joinPosition, PathNode exitNode, PrefabRef prefab,
+                ushort carriagewayGroup)
             {
                 Destination = destination;
                 RoadPoint = roadPoint;
                 BuildingPoint = buildingPoint;
                 ExitPoint = exitPoint;
                 ExitTangent = exitTangent;
+                JoinPosition = joinPosition;
                 ExitNode = exitNode;
                 Prefab = prefab;
                 CarriagewayGroup = carriagewayGroup;
@@ -778,16 +781,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
             car.m_CarriagewayGroup = EntityManager.GetComponentData<Game.Net.CarLane>(source)
                 .m_CarriagewayGroup;
             EntityManager.SetComponentData(entry, car);
-            var connection = new LaneConnection
-            {
-                m_StartLane = source,
-                m_StartPosition = sourcePosition,
-                m_EndLane = centerEntity,
-                m_EndPosition = centerPosition
-            };
-            if (EntityManager.HasComponent<LaneConnection>(entry))
-                EntityManager.SetComponentData(entry, connection);
-            else EntityManager.AddComponentData(entry, connection);
+            SetLaneConnection(entry, source, sourcePosition,
+                centerEntity, centerPosition);
             if (!EntityManager.HasComponent<Created>(entry) &&
                 !EntityManager.HasComponent<Updated>(entry) &&
                 !EntityManager.HasComponent<PathfindUpdated>(entry))
@@ -945,7 +940,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         MathUtils.Position(parkingCurve, 0.5f),
                         MathUtils.Position(parkingCurve, parkingJoin),
                         math.normalizesafe(MathUtils.Tangent(parkingCurve, parkingJoin)),
-                        new PathNode(parkingPath.m_MiddleNode, parkingJoin),
+                        parkingJoin, new PathNode(parkingPath.m_MiddleNode, parkingJoin),
                         EntityManager.GetComponentData<PrefabRef>(centerEntity),
                         roadCar.m_CarriagewayGroup);
                     if (EnsureRoadsideTurn(centerEntity, edge, centerCurve, target)) count++;
@@ -965,7 +960,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         MathUtils.Position(curve, 0f), MathUtils.Position(curve, 1f),
                         MathUtils.Position(curve, sideJoin),
                         math.normalizesafe(MathUtils.Tangent(curve, sideJoin)),
-                        new PathNode(path.m_MiddleNode, sideJoin),
+                        sideJoin, new PathNode(path.m_MiddleNode, sideJoin),
                         EntityManager.GetComponentData<PrefabRef>(side),
                         car.m_CarriagewayGroup);
                     if (EnsureRoadsideTurn(centerEntity, edge, centerCurve, target)) count++;
@@ -1150,6 +1145,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
             car.m_CarriagewayGroup = EntityManager.GetComponentData<Game.Net.CarLane>(source)
                 .m_CarriagewayGroup;
             EntityManager.SetComponentData(entry, car);
+            SetLaneConnection(entry, source, sourcePosition,
+                key.Center, centerPosition);
             if (!EntityManager.HasComponent<Created>(entry) &&
                 !EntityManager.HasComponent<Updated>(entry) &&
                 !EntityManager.HasComponent<PathfindUpdated>(entry))
@@ -1208,12 +1205,29 @@ namespace Twtl.Mod.RoadBuilderIntegration
             car.m_BlockageEnd = 0;
             car.m_CarriagewayGroup = target.CarriagewayGroup;
             EntityManager.SetComponentData(exit, car);
+            SetLaneConnection(exit, key.Center, centerPosition,
+                target.Destination, target.JoinPosition);
             if (!EntityManager.HasComponent<Created>(exit) &&
                 !EntityManager.HasComponent<Updated>(exit) &&
                 !EntityManager.HasComponent<PathfindUpdated>(exit))
                 EntityManager.AddComponent<PathfindUpdated>(exit);
             EnsureSubLane(edge, exit);
             return exit;
+        }
+
+        private void SetLaneConnection(Entity lane, Entity start, float startPosition,
+            Entity end, float endPosition)
+        {
+            var connection = new LaneConnection
+            {
+                m_StartLane = start,
+                m_StartPosition = startPosition,
+                m_EndLane = end,
+                m_EndPosition = endPosition
+            };
+            if (EntityManager.HasComponent<LaneConnection>(lane))
+                EntityManager.SetComponentData(lane, connection);
+            else EntityManager.AddComponentData(lane, connection);
         }
 
         private struct ExitDiscovery
