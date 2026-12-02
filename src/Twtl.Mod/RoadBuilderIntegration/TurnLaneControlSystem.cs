@@ -402,7 +402,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         bool valid = roadside.Center == center &&
                             i + 1 < navigation.Length &&
                             IsPropertyContinuation(roadside.Destination,
-                                navigation[i + 1].m_Lane);
+                                navigation[i + 1].m_Lane) &&
+                            !HasRoadContinuation(navigation, i + 2);
                         if (valid) { min = start * length; max = end * length; }
                         return valid;
                     }
@@ -446,9 +447,21 @@ namespace Twtl.Mod.RoadBuilderIntegration
 
         private bool IsPropertyContinuation(Entity destination, Entity next)
         {
-            return EntityManager.Exists(destination) &&
-                EntityManager.HasComponent<ParkingLane>(destination) &&
-                next == destination;
+            if (next != destination || !EntityManager.Exists(destination)) return false;
+            if (EntityManager.HasComponent<ParkingLane>(destination)) return true;
+            if (!EntityManager.HasComponent<Game.Net.CarLane>(destination) ||
+                !EntityManager.HasComponent<Lane>(destination)) return false;
+            var car = EntityManager.GetComponentData<Game.Net.CarLane>(destination);
+            return (car.m_Flags & Game.Net.CarLaneFlags.SideConnection) != 0;
+        }
+
+        private bool HasRoadContinuation(DynamicBuffer<CarNavigationLane> navigation, int start)
+        {
+            for (int i = start; i < navigation.Length; i++)
+                if (EntityManager.Exists(navigation[i].m_Lane) &&
+                    EntityManager.HasComponent<EdgeLane>(navigation[i].m_Lane))
+                    return true;
+            return false;
         }
 
         private bool IsLeftOfTravel(Entity center, CarNavigationLane centerStep,
