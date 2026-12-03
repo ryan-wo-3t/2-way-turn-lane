@@ -1245,8 +1245,11 @@ namespace Twtl.Mod.RoadBuilderIntegration
             });
             EntityManager.SetComponentData(exit, curve);
             var car = EntityManager.GetComponentData<Game.Net.CarLane>(exit);
-            car.m_Flags = CarLaneFlags.Unsafe | CarLaneFlags.SideConnection |
-                CarLaneFlags.ForbidPassing |
+            // The native property access lane is already a SideConnection.
+            // PathfindJobs rejects two consecutive SingleOnly edges, and
+            // PathUtils maps SideConnection to SingleOnly. Keep our crossing
+            // unsafe, but let it lead into the native access lane.
+            car.m_Flags = CarLaneFlags.Unsafe | CarLaneFlags.ForbidPassing |
                 (cityConfiguration.leftHandTraffic ? CarLaneFlags.TurnRight : CarLaneFlags.TurnLeft);
             car.m_SpeedLimit = car.m_DefaultSpeedLimit = (float)options.SpeedLimit;
             car.m_BlockageStart = byte.MaxValue;
