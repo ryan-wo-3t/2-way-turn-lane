@@ -1013,8 +1013,6 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         car.m_CarriagewayGroup);
                     if (EnsureRoadsideTurn(centerEntity, edge, centerCurve, target)) count++;
                 }
-            if (count != 0)
-                Mod.Log.Info($"[TURN-LANE] Prepared {count} building left-turn access routes on center {centerEntity}.");
             return count;
         }
 
@@ -1206,6 +1204,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
         private Entity EnsureRoadsideExit(RoadsideKey key, Entity edge,
             Lane centerPath, float centerPosition, RoadsideTarget target, Curve curve)
         {
+            bool created = false;
             if (!knownRoadsideExits.TryGetValue(key, out Entity exit) ||
                 !EntityManager.Exists(exit) || EntityManager.HasComponent<Deleted>(exit))
             {
@@ -1225,6 +1224,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 EntityManager.AddComponent<Created>(exit);
                 knownRoadsideExits[key] = exit;
                 pendingGraph = true;
+                created = true;
             }
             else
             {
@@ -1263,6 +1263,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 !EntityManager.HasComponent<PathfindUpdated>(exit))
                 EntityManager.AddComponent<PathfindUpdated>(exit);
             EnsureSubLane(edge, exit);
+            if (created)
+                Mod.Log.Info($"[TURN-LANE] Created building left-turn exit {exit} from center {key.Center} to {target.Destination}.");
             return exit;
         }
 
