@@ -59,7 +59,9 @@ namespace Twtl.Mod.RoadBuilderIntegration
         private readonly Dictionary<Entity, List<Entity>> inboundBuildingSidesByEdge = new Dictionary<Entity, List<Entity>>();
         private readonly HashSet<Entity> touchedCenters = new HashSet<Entity>();
         private readonly HashSet<Entity> wantedDirectGates = new HashSet<Entity>();
+        private readonly HashSet<Entity> newlyClosedConnections = new HashSet<Entity>();
         private readonly HashSet<Entity> reportedClosedCenters = new HashSet<Entity>();
+        private readonly HashSet<PathNode> centerEndpoints = new HashSet<PathNode>();
         private int lastIndexedParkingCount = -1;
         private int lastIndexedSideCount = -1;
         private readonly TwtlOptions options = new TwtlOptions();
@@ -310,6 +312,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
             wantedRoadside.Clear();
             touchedCenters.Clear();
             wantedDirectGates.Clear();
+            newlyClosedConnections.Clear();
             pendingGraph = false;
             using (var entries = generatedEntries.ToEntityArray(Allocator.Temp))
             {
@@ -353,12 +356,24 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 if (fullScanPending && lanes.Length == 0) return;
                 unsafeRoadPrefabs.Clear();
                 drivableRoadPrefabs.Clear();
+                centerEndpoints.Clear();
                 unresolvedCenter = false;
                 int closed = 0;
                 int gatedJunctions = 0;
                 int gatedDirectTurns = 0;
                 int uncertainPrototypesClosed = 0;
                 var visitedNodeLanes = new HashSet<Entity>();
+                // A node connector may be shared by two adjacent TWTL road
+                // pieces. Discover both endpoints before deciding which
+                // connectors are legal exits from either piece.
+                using (var allCenters = allLanes.ToEntityArray(Allocator.Temp))
+                    foreach (Entity candidate in allCenters)
+                        if (IsDrivablePrototypeCenter(candidate))
+                        {
+                            var path = EntityManager.GetComponentData<Lane>(candidate);
+                            centerEndpoints.Add(path.m_StartNode);
+                            centerEndpoints.Add(path.m_EndNode);
+                        }
                 for (int i = 0; i < lanes.Length; i++)
                 {
                     Entity lane = lanes[i];
@@ -476,6 +491,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     }
                 }
             }
+            InvalidateUpcomingRoutes(newlyClosedConnections);
         }
 
         private bool CloseLane(Entity lane)
@@ -691,7 +707,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 result.EndMatched |= endMatch;
                 if (!visited.Add(connector)) continue;
                 var car = EntityManager.GetComponentData<Game.Net.CarLane>(connector);
-                if ((path.m_StartNode.Equals(center.m_StartNode) ||
+                if (!centerEndpoints.Contains(path.m_EndNode) &&
+                    (path.m_StartNode.Equals(center.m_StartNode) ||
                      path.m_StartNode.Equals(center.m_EndNode)) &&
                     IsNativeLeftExit(car.m_Flags, cityConfiguration.leftHandTraffic))
                 {
@@ -704,6 +721,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 if (CloseLane(connector))
                 {
                     result.Closed++;
+                    newlyClosedConnections.Add(connector);
                     Mod.Log.Info($"[JUNCTION-GATE] node={node} connector={connector}; native full blockage at a V3 center endpoint.");
                 }
             }
@@ -1332,6 +1350,9 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 var path = EntityManager.GetComponentData<Lane>(original);
                 if (path.m_StartNode.Equals(atStart ? centerPath.m_StartNode : centerPath.m_EndNode))
                     continue;
+                // Do not synthesize a replacement turn that would simply
+                // hand traffic to the next shared center road piece.
+                if (centerEndpoints.Contains(path.m_EndNode)) continue;
                 var car = EntityManager.GetComponentData<Game.Net.CarLane>(original);
                 if (!IsNativeLeftExit(car.m_Flags, cityConfiguration.leftHandTraffic) ||
                     (car.m_BlockageStart == 0 && car.m_BlockageEnd == byte.MaxValue &&
@@ -1562,7 +1583,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     if (changed)
                     {
                         closed++;
-                        InvalidateUpcomingRoutes(connector);
+                        newlyClosedConnections.Add(connector);
                     }
                     if (!owned)
                         EntityManager.AddComponentData(connector,
@@ -1574,18 +1595,24 @@ namespace Twtl.Mod.RoadBuilderIntegration
 
         private void InvalidateUpcomingRoutes(Entity closedConnector)
         {
+            InvalidateUpcomingRoutes(new HashSet<Entity> { closedConnector });
+        }
+
+        private void InvalidateUpcomingRoutes(HashSet<Entity> closedConnectors)
+        {
+            if (closedConnectors.Count == 0) return;
             using (var vehicles = routedCars.ToEntityArray(Allocator.Temp))
                 foreach (Entity vehicle in vehicles)
                 {
                     var current = EntityManager.GetComponentData<Game.Vehicles.CarCurrentLane>(vehicle);
-                    if (current.m_Lane == closedConnector ||
-                        current.m_ChangeLane == closedConnector) continue;
+                    if (closedConnectors.Contains(current.m_Lane) ||
+                        closedConnectors.Contains(current.m_ChangeLane)) continue;
                     var owner = EntityManager.GetComponentData<PathOwner>(vehicle);
                     if ((owner.m_State & (PathFlags.Pending | PathFlags.Scheduled)) != 0) continue;
                     bool usesConnector = false;
                     var upcoming = EntityManager.GetBuffer<Game.Vehicles.CarNavigationLane>(vehicle, true);
                     for (int i = 0; i < upcoming.Length; i++)
-                        if (upcoming[i].m_Lane == closedConnector)
+                        if (closedConnectors.Contains(upcoming[i].m_Lane))
                         {
                             usesConnector = true;
                             break;
@@ -1594,7 +1621,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     {
                         var path = EntityManager.GetBuffer<PathElement>(vehicle, true);
                         for (int i = Math.Max(0, owner.m_ElementIndex); i < path.Length; i++)
-                            if (path[i].m_Target == closedConnector)
+                            if (closedConnectors.Contains(path[i].m_Target))
                             {
                                 usesConnector = true;
                                 break;

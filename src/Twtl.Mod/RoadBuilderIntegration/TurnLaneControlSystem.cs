@@ -418,7 +418,12 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         var flags = EntityManager.GetComponentData<Game.Net.CarLane>(step.m_Lane).m_Flags;
                         bool valid = (exitPath.m_StartNode.Equals(centerPath.m_StartNode) ||
                                       exitPath.m_StartNode.Equals(centerPath.m_EndNode)) &&
-                            TurnLanePathSystem.IsNativeLeftExit(flags, cityConfiguration.leftHandTraffic);
+                            TurnLanePathSystem.IsNativeLeftExit(flags, cityConfiguration.leftHandTraffic) &&
+                            // A left-turn flag alone does not make the next
+                            // shared road piece a legal destination. Require
+                            // the route to leave the shared corridor here.
+                            i + 1 < navigation.Length &&
+                            !IsCenter(navigation[i + 1].m_Lane);
                         if (valid) { min = start * length; max = end * length; }
                         return valid;
                     }
