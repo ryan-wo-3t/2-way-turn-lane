@@ -10,6 +10,23 @@ namespace Twtl.Core
     /// </summary>
     public static class TransitCut
     {
+        // A saved lane retains its blockage bytes even when the transient
+        // ownership marker is gone. Check the actual trip in either direction.
+        public static bool IsSpanOpen(float from, float to, byte first, byte last)
+        {
+            if (!(from >= 0 && from <= 1 && to >= 0 && to <= 1) || from == to) return false;
+            return first > last || Math.Max(from, to) < first / 255f ||
+                Math.Min(from, to) > last / 255f;
+        }
+
+        // A lane can run opposite to its owning edge. Only its outer ends
+        // correspond to junctions, never the seam between two pieces.
+        public static int JunctionEnd(float start, float end, bool atStart)
+        {
+            float delta = atStart ? start : end;
+            return delta == 0f ? 0 : delta == 1f ? 1 : -1;
+        }
+
         // Native blockage bytes are inclusive. Round away from both entry
         // positions to keep the complete movement to the junction available.
         public static bool TryJunctionCut(double length, double entryDistance,

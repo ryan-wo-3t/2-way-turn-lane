@@ -108,10 +108,14 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 else lanes.Observations.DirectPlans++;
             }
             int streetIndex = leaving ? last : first;
-            if (!lanes.SameLane(path[streetIndex].m_Target, road)) return false;
-            if (split && (!(leaving ? lanes.ContinuesOnEdge(attached, road, turn.Edge)
-                                   : lanes.ContinuesOnEdge(road, attached, turn.Edge)) ||
-                !OpenRoad(attached))) return false;
+            Entity before = leaving ? attached : road;
+            Entity after = leaving ? road : attached;
+            if (!lanes.SameLane(path[streetIndex].m_Target, road) ||
+                (split && (!lanes.ContinuesOnEdge(before, after, turn.Edge) || !OpenRoad(attached))))
+            {
+                if (TrafficWindow.Enabled) lanes.Observations.SplitRejected++;
+                return false;
+            }
             var approach = path[first];
             var end = path[last];
             const PathElementFlags special = PathElementFlags.Secondary | PathElementFlags.Reverse |
@@ -121,24 +125,33 @@ namespace Twtl.Mod.RoadBuilderIntegration
             {
                 var item = path[k];
                 if ((item.m_Flags & special) != 0 || (k != first && (item.m_Flags & PathElementFlags.PathStart) != 0)
-                    || !(item.m_TargetDelta.x < item.m_TargetDelta.y)) return false;
+                    || !(item.m_TargetDelta.x < item.m_TargetDelta.y))
+                {
+                    if (TrafficWindow.Enabled) lanes.Observations.SpecialRejected++;
+                    return false;
+                }
             }
-            if (!OpenRoad(turn.Source) || !OpenRoad(turn.Center, allowJunctionCut: true) ||
-                !OpenRoad(entry) || !OpenRoad(exit) || !lanes.ContainsCenter(turn.Center)) return false;
+            if (!OpenRoad(turn.Source) || !OpenRoad(entry) || !OpenRoad(exit) ||
+                !lanes.ContainsCenter(turn.Center) ||
+                !OpenRoad(turn.Center, from.m_EndPosition, to.m_StartPosition))
+            {
+                if (TrafficWindow.Enabled) lanes.Observations.BlockedRejected++;
+                return false;
+            }
             bool parking = EntityManager.HasComponent<ParkingLane>(turn.Destination);
             Entity target = movement.PropertyEnd != Entity.Null ? movement.PropertyEnd : to.m_EndLane;
             if (!EntityManager.HasComponent<Curve>(target) || EntityManager.HasComponent<Deleted>(target))
-                return false;
+                return RejectProperty();
             if (!parking)
             {
                 Entity property = leaving ? turn.Source : movement.PropertyEnd;
                 if (!OpenRoad(turn.Destination) || !OpenRoad(target) ||
                     !EntityManager.HasComponent<TurnLaneDrivewayEnd>(property) ||
                     (EntityManager.GetComponentData<Game.Net.CarLane>(turn.Destination).m_Flags &
-                        Game.Net.CarLaneFlags.SideConnection) == 0) return false;
+                        Game.Net.CarLaneFlags.SideConnection) == 0) return RejectProperty();
                 var piece = EntityManager.GetComponentData<TurnLaneDrivewayEnd>(property);
                 if (piece.Access != turn.Destination || piece.Center != turn.Center ||
-                    piece.Departing != leaving || piece.Edge != turn.Edge) return false;
+                    piece.Departing != leaving || piece.Edge != turn.Edge) return RejectProperty();
             }
 
             // Industrial access often leads to several internal EdgeLane steps.
@@ -154,11 +167,6 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     return false;
                 }
             }
-            var centerLane = EntityManager.GetComponentData<Game.Net.CarLane>(turn.Center);
-            if (centerLane.m_BlockageStart <= centerLane.m_BlockageEnd &&
-                math.max(from.m_EndPosition, to.m_StartPosition) * 255f >= centerLane.m_BlockageStart &&
-                math.min(from.m_EndPosition, to.m_StartPosition) * 255f <= centerLane.m_BlockageEnd)
-                return false;
             float length = EntityManager.GetComponentData<Curve>(turn.Center).m_Length;
             var native = path[index].m_TargetDelta;
             var street = path[streetIndex].m_TargetDelta;
@@ -202,16 +210,19 @@ namespace Twtl.Mod.RoadBuilderIntegration
             return true;
         }
 
-        private bool OpenRoad(Entity lane, bool allowJunctionCut = false)
+        private bool RejectProperty()
+        {
+            if (TrafficWindow.Enabled) lanes.Observations.PropertyRejected++;
+            return false;
+        }
+
+        private bool OpenRoad(Entity lane, float from = 0f, float to = 1f)
         {
             if (!EntityManager.HasComponent<Game.Net.CarLane>(lane) ||
                 !EntityManager.HasComponent<Curve>(lane) || EntityManager.HasComponent<Deleted>(lane)) return false;
             var road = EntityManager.GetComponentData<Game.Net.CarLane>(lane);
             if ((road.m_Flags & Game.Net.CarLaneFlags.Forbidden) != 0) return false;
-            if (road.m_BlockageStart > road.m_BlockageEnd) return true;
-            if (!allowJunctionCut || !EntityManager.HasComponent<TurnLaneJunctionCut>(lane)) return false;
-            var cut = EntityManager.GetComponentData<TurnLaneJunctionCut>(lane);
-            return road.m_BlockageStart == cut.First && road.m_BlockageEnd == cut.Last;
+            return TransitCut.IsSpanOpen(from, to, road.m_BlockageStart, road.m_BlockageEnd);
         }
 
         private static PathElement Step(Entity lane, float start, float end) =>

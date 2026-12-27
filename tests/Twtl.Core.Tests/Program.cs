@@ -254,12 +254,43 @@ internal static class Program
             Assert(!TransitCut.EntersFromJunction(.25f, .5f));
             Assert(!TransitCut.EntersFromJunction(1, 1));
         });
+        Test("saved partial blockages leave driveway spans on either side usable", () =>
+        {
+            Assert(TransitCut.IsSpanOpen(.2f, .45f, 0, 5));
+            Assert(TransitCut.IsSpanOpen(.45f, .2f, 190, 255));
+            Assert(TransitCut.IsSpanOpen(0, 1, 255, 0));
+            Assert(!TransitCut.IsSpanOpen(.2f, .5f, 77, 90));
+            Assert(!TransitCut.IsSpanOpen(.5f, .2f, 77, 90));
+            Assert(!TransitCut.IsSpanOpen(.1f, .2f, 51, 90));
+            Assert(!TransitCut.IsSpanOpen(.9f, .1f, 0, 255));
+            Assert(!TransitCut.IsSpanOpen(float.NaN, .4f, 255, 0));
+            Assert(!TransitCut.IsSpanOpen(.4f, .4f, 255, 0));
+        });
+        Test("reloaded Oakdale driveway turns avoid the saved 130 to 193 blockage", () =>
+        {
+            // Two 15 m trips observed in opposite directions, in the game's
+            // 0..255 blockage coordinates. The lane can be partially closed.
+            Assert(TransitCut.IsSpanOpen(35.7f / 255, 81.5f / 255, 130, 193));
+            Assert(TransitCut.IsSpanOpen(51.9f / 255, 6.1f / 255, 130, 193));
+            Assert(!TransitCut.IsSpanOpen(35.7f / 255, 130f / 255, 130, 193));
+            Assert(!TransitCut.IsSpanOpen(205f / 255, 193f / 255, 130, 193));
+            Assert(!TransitCut.IsSpanOpen(205f / 255, 81.5f / 255, 130, 193));
+        });
+        Test("turn pockets follow reversed road pieces and skip the internal seam", () =>
+        {
+            Assert(TransitCut.JunctionEnd(0, 1, true) == 0);
+            Assert(TransitCut.JunctionEnd(1, 0, true) == 1);
+            Assert(TransitCut.JunctionEnd(1, 0, false) == 0);
+            Assert(TransitCut.JunctionEnd(.5f, 1, false) == 1);
+            Assert(TransitCut.JunctionEnd(.5f, 1, true) == -1);
+            Assert(TransitCut.JunctionEnd(0, .5f, false) == -1);
+        });
         Test("paint follows both road widths with the dashes on the inside", () =>
         {
             var marks = LanePaint.Plan(120, 30, true, true, false);
             foreach (var line in marks.Where(x => x.Kind != PaintKind.TurnArrow))
             {
-                float inset = line.Kind == PaintKind.Dash ? .32f : 0;
+                float inset = line.Kind == PaintKind.Dash ? .46f : 0;
                 Assert(line.LineOffset(3) == line.Side * (1.5f - inset));
                 Assert(line.LineOffset(4) == line.Side * (2f - inset));
                 Throws<ArgumentOutOfRangeException>(() => line.LineOffset(0));
@@ -277,8 +308,9 @@ internal static class Program
                 Assert(solids.Single(p => p.To == 120).Side == (left ? -1 : 1));
                 var dashes = paint.Where(p => p.Kind == PaintKind.Dash).ToList();
                 Assert(dashes.Count == 14 && dashes.All(p => p.Yellow && p.From >= 30 && p.To <= 90));
-                Assert(dashes.All(p => Math.Abs(p.LineOffset(width, true)) <
-                    Math.Abs(solids[0].LineOffset(width, true))));
+                float divider = width == 3 ? 1.84f : 2.34f;
+                Assert(solids.All(p => Math.Abs(p.LineOffset(width, true) - p.Side * divider) < .001f));
+                Assert(dashes.All(p => Math.Abs(p.LineOffset(width, true) - p.Side * (divider - .40f)) < .001f));
             }
         });
         Test("each pair faces inward across a two metre gap and mirrors with traffic", () =>

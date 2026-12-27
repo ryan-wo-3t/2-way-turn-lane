@@ -19,8 +19,9 @@ namespace Twtl.Core
             if (width != 3 && width != 4) throw new ArgumentOutOfRangeException(nameof(width));
             // The neighbouring marked drive piece paints its own divider
             // just outside the lane. Align the white pocket over that stripe.
-            float edge = width * .5f + (nativeDivider ? .4f : 0);
-            return Side * (edge - (Kind == PaintKind.Dash ? .32f : 0));
+            float edge = width * .5f + (nativeDivider ? .34f : 0);
+            float inset = nativeDivider ? .40f : .46f;
+            return Side * (edge - (Kind == PaintKind.Dash ? inset : 0));
         }
 
         private LanePaint(PaintKind kind, float from, float to, int side, bool yellow)

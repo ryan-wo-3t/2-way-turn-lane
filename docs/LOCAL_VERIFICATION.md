@@ -387,3 +387,45 @@ Staged trial `C9355344B3221E48` with core `F10308A9383CCA76` passed 79 offline t
 2. Check the stock decal lookup log. Verify inward-facing pairs, mirrored driving sides, single approach arrows, zoom cutoff and restoration of adjacent markings after road edits.
 3. Compare left-turn paths and through paths before and after enabling the pocket. Preserve explicit Traffic overrides. Check a junction with several possible receiving roads.
 4. Observe opposing trucks at staggered driveways. Check the later entrance, crossing clearance, route recovery and delivery. A missed entrance must not produce a reversal in the center lane.
+
+### Oakdale reload and King Street driveway trial
+
+Build `C9355344B3221E48` displayed blank center arrows and ordinary left-turn markings at Bramblewood. The paint log identified placeholder prefabs. King Street's route overlay showed paths crossing the center directly to buildings on both sides. Across 27 observation windows ending between 21:43:13 and 21:57:21, the city recorded 3,899 direct approach checks, one diversion, one property exit, one property arrival, three merge exits and eight junction exits. Checks can repeat for a single route. These counters cover both shared edges and cannot identify a particular vehicle or driveway. The same windows recorded 30,496 invalid entry ticks.
+
+### Oakdale controlled runs
+
+Each run started a fresh CS2 process and loaded the same Oakdale save at 1×. The original save and its identifier file matched their starting SHA-256 hashes after each run. The initial rollback used the backed-up binary. The next build used the current source with earlier entry timing, queue handling and junction matching restored for the comparison. Each following build enabled one behavior at a time. The temporary test helper and route traces are excluded from the shipping mod.
+
+The table covers three complete 30-second windows of each 103-second run. The two shared road edges contribute to the totals. A single vehicle can generate repeated checks while a turn remains unmodified. An arrival requires observing the vehicle move from its generated exit to the intended property lane or receiving road. Trips can extend beyond a window.
+
+| Cumulative change | Mod hash prefix | Inbound checks | Plans redirected | Property arrivals | Road merges completed | Junction exits |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Rollback | AC93376687 | 346 | 0 | 0 | 0 | 3 |
+| Check the occupied interval of the shared lane | 1C8A3BE0D2 | 3 | 3 | 2 | 1 | 3 |
+| Delay entry at staggered accesses | 63DC2DF0F2 | 3 | 3 | 1 | 1 | 3 |
+| Recover after a missed entry | CF515DA5F0 | 3 | 3 | 1 | 1 | 3 |
+| Detect opposing vehicles waiting for each other | 73C99E120A | 3 | 3 | 1 | 1 | 3 |
+| Match junctions by edge position and physical lane group | C676901388 | 3 | 3 | 1 | 1 | 4 |
+
+An observation-only comparison evaluated the old blockage check on successful inbound diversions. It would have rejected both observed 15 m paths, spanning 35.7 to 81.5 and 51.9 to 6.1 in the game's 0–255 coordinates. The saved blockage was at 130–193 and lacked a matching runtime ownership marker. The regression test covers both paths and checks that a route touching either blockage boundary still fails.
+
+The junction trial verified and closed eight direct connections on three approaches. A separate trace counted unique vehicle and connector pairs on native junction left turns over each whole run. Before the junction change, one used the center and three used ordinary lanes. After the change, three used the center and none used ordinary lanes. The trace excludes generated exits and counts different events from the junction exit counter. The samples are too small to establish behavior on every approach. No short run recorded an invalid-entry hold, missed-entry replan or crossing replan. The two recovery cases still need a trip that triggers them.
+
+The final build `610770E8092F8954` with core `6A6F61903C2A33CD` added the paint changes and removed the comparison traces. It ran for 435 seconds at 1× and advanced 25,909 simulation frames. Fourteen full observation windows recorded seven direct inbound checks, seven diversions, six confirmed property arrivals, eleven completed merges, fourteen junction exits and zero invalid-entry holds. The counters do not establish the outcome of the seventh diversion. Normal waits for space occurred. No missed-entry or crossing replan triggered. The game exited without a save and the temporary helper was removed.
+
+The paint log sampled 25 meshes at a minimum LOD of 118 and selected EU RoadArrow2R Left90 and Forward. The game window was unavailable for visual inspection. Verify the markings, direction, spacing and zoom cutoff in daylight. The postprocessor completed with zero warnings and errors and all 82 offline tests passed.
+
+### Oakdale daylight marking checks
+
+The following runs used King Street in right-hand traffic. The camera returned to the same 3 m and 4 m sections and intersection approaches for each comparison. An early playset update delayed Road Builder and a Traffic notification obscured the road during a recovery attempt. The final build loaded normally from the main menu. The game exited without saving. Both the original save and its identifier file matched their pre-test hashes. The temporary camera helper was removed.
+
+| Mod hash prefix | Visual result |
+| --- | --- |
+| `56F84B521A` | Surface arrows appeared on both widths, with inward-facing pairs in the shared section and a single arrow in each pocket. |
+| `54F15AEFAE`, `9112A9B9DE` | Centering the white stripe and changing draw order still allowed yellow through. A separate material comparison showed that an opaque surface excluding road decals covered the yellow. |
+| `2A8EC81027` | White dividers covered yellow on both approaches. Old arrow branches remained under the replacements. |
+| `323FE00DAB` | Updating the static object visibility flags removed the extra left branches. Both Franklin approaches retained straight arrows. Bramblewood retained a right arrow. |
+| `704A356792` | Reduced paint brightness. A distant view still showed isolated pixels from the markings. |
+| `BB55A816A4` | Markings visible at camera zoom 235 and 535, with no isolated paint dots at 1250 and 2400. Returning to 65 restored the correct pocket lines and arrows. |
+
+The final build used core `C7C0DDDDE90D7E24`. Logs recorded eight verified junction connectors across three approaches and four affected decals. These were visual checks in a paused city. They do not measure vehicle compliance, simulation performance, or behavior after editing roads. Other graphics settings, left-hand traffic in game, hills and curves still need visual checks.

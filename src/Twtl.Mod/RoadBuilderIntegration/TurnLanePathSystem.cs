@@ -70,6 +70,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
         private readonly HashSet<Entity> touchedCenters = new HashSet<Entity>();
         private readonly HashSet<Entity> wantedDirectGates = new HashSet<Entity>();
         private readonly HashSet<EntryKey> exclusivePockets = new HashSet<EntryKey>();
+        private readonly HashSet<Entity> observedApproaches = new HashSet<Entity>();
+        private readonly HashSet<Entity> observedClosedTurns = new HashSet<Entity>();
         private readonly HashSet<Entity> newlyClosedConnections = new HashSet<Entity>();
         private readonly HashSet<Entity> reportedClosedCenters = new HashSet<Entity>();
         private readonly HashSet<PathNode> centerEndpoints = new HashSet<PathNode>();
@@ -315,6 +317,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 unsafeRoadPrefabs.Clear();
                 drivableRoadPrefabs.Clear();
                 reportedClosedCenters.Clear();
+                observedApproaches.Clear();
+                observedClosedTurns.Clear();
                 lastIndexedParkingCount = -1;
                 lastIndexedSideCount = -1;
             }
@@ -1668,12 +1672,19 @@ namespace Twtl.Mod.RoadBuilderIntegration
             public bool HasApproach;
         }
 
+        private Entity JunctionNode(Entity lane, Entity owner, bool atStart)
+        {
+            var delta = EntityManager.GetComponentData<EdgeLane>(lane).m_EdgeDelta;
+            var edge = EntityManager.GetComponentData<Game.Net.Edge>(owner);
+            int end = TransitCut.JunctionEnd(delta.x, delta.y, atStart);
+            return end == 0 ? edge.m_Start : end == 1 ? edge.m_End : Entity.Null;
+        }
+
         private ExitDiscovery EnsureMissingExits(Entity centerEntity, bool atStart)
         {
             var discovery = default(ExitDiscovery);
             Entity edgeEntity = EntityManager.GetComponentData<Owner>(centerEntity).m_Owner;
-            var edge = EntityManager.GetComponentData<Game.Net.Edge>(edgeEntity);
-            Entity node = atStart ? edge.m_Start : edge.m_End;
+            Entity node = JunctionNode(centerEntity, edgeEntity, atStart);
             if (!EntityManager.Exists(node) || !EntityManager.HasBuffer<Game.Net.SubLane>(node))
                 return discovery;
             var centerPath = EntityManager.GetComponentData<Lane>(centerEntity);
@@ -1904,9 +1915,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 return 0;
             }
             Entity edgeEntity = EntityManager.GetComponentData<Owner>(centerEntity).m_Owner;
-            var edge = EntityManager.GetComponentData<Game.Net.Edge>(edgeEntity);
-            Entity node = atStart ? edge.m_Start : edge.m_End;
-            if (!EntityManager.HasBuffer<Game.Net.SubLane>(node)) return 0;
+            Entity node = JunctionNode(centerEntity, edgeEntity, atStart);
+            if (node == Entity.Null || !EntityManager.HasBuffer<Game.Net.SubLane>(node)) return 0;
             PathNode centerEnd = atStart
                 ? EntityManager.GetComponentData<Lane>(centerEntity).m_StartNode
                 : EntityManager.GetComponentData<Lane>(centerEntity).m_EndNode;
@@ -1921,7 +1931,20 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         SameLane(physical, source))
                         approachEnds.Add(EntityManager.GetComponentData<Lane>(physical).m_EndNode);
                 }
-            int closed = 0;
+            // A Traffic edit to a physical lane also affects its routing
+            // master. Never close the entire group underneath a manual turn.
+            try
+            {
+                foreach (var endpoint in approachEnds)
+                    if (traffic?.HasOverride(node, edgeEntity, endpoint.GetLaneIndex() & 255) == true)
+                        return 0;
+            }
+            catch (Exception error)
+            {
+                DisableTrafficBridge(error);
+                return 0;
+            }
+            int closed = 0, matched = 0, verified = 0, alreadyClosed = 0;
             var routeCache = new Dictionary<Entity, bool>();
             bool hasGate = false, hasOtherTurn = false;
             using var lanes = EntityManager.GetBuffer<Game.Net.SubLane>(node, true).ToNativeArray(Allocator.Temp);
@@ -1934,26 +1957,29 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     !EntityManager.HasComponent<Game.Net.CarLane>(connector) ||
                     EntityManager.HasComponent<Deleted>(connector)) continue;
                 var path = EntityManager.GetComponentData<Lane>(connector);
-                if (!approachEnds.Contains(path.m_StartNode) || centerEndpoints.Contains(path.m_EndNode) ||
+                if (centerEndpoints.Contains(path.m_StartNode) || centerEndpoints.Contains(path.m_EndNode) ||
                     EntityManager.HasComponent<Game.Tools.Temp>(connector)) continue;
                 var car = EntityManager.GetComponentData<Game.Net.CarLane>(connector);
                 if (!SupportsCars(connector) || !IsNativeLeftExit(car.m_Flags, cityConfiguration.leftHandTraffic))
                     continue;
-                bool owned = EntityManager.HasComponent<TurnLaneDirectGate>(connector);
-                if (!owned && ((car.m_Flags & CarLaneFlags.Forbidden) != 0 ||
-                    car.m_BlockageStart <= car.m_BlockageEnd)) continue;
-                try
+                if (!approachEnds.Contains(path.m_StartNode))
                 {
-                    if (traffic?.HasOverride(node, edgeEntity, path.m_StartNode.GetLaneIndex() & 255) == true)
-                    {
-                        hasOtherTurn = true;
-                        continue;
-                    }
+                    // Split road pieces can use a different curve position
+                    // for the same endpoint. Keep owner, lane and segment.
+                    bool sameLane = false;
+                    foreach (var endpoint in approachEnds)
+                        if (endpoint.EqualsIgnoreCurvePos(path.m_StartNode)) { sameLane = true; break; }
+                    if (!sameLane) continue;
                 }
-                catch (Exception error)
+                matched++;
+                bool owned = EntityManager.HasComponent<TurnLaneDirectGate>(connector);
+                bool forbidden = (car.m_Flags & CarLaneFlags.Forbidden) != 0;
+                bool savedClosure = !owned && forbidden && car.m_BlockageStart == 0 &&
+                    car.m_BlockageEnd == byte.MaxValue;
+                if (!owned && !savedClosure && (forbidden || car.m_BlockageStart <= car.m_BlockageEnd))
                 {
-                    DisableTrafficBridge(error);
-                    return closed;
+                    hasOtherTurn |= !forbidden;
+                    continue;
                 }
                 bool routed = false;
                 foreach (var junctionLane in lanes)
@@ -1989,6 +2015,17 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     pendingGraph = true;
                     continue;
                 }
+                verified++;
+                // Full blockages can survive a save without our ownership
+                // marker. Recheck stale routes once, but never claim or undo
+                // another mod's closure.
+                if (savedClosure)
+                {
+                    if (observedClosedTurns.Add(connector)) newlyClosedConnections.Add(connector);
+                    alreadyClosed++;
+                    hasGate = true;
+                    continue;
+                }
                 bool changed = CloseLane(connector, forbid: true);
                 if (!changed && !owned) continue;
                 wantedDirectGates.Add(connector);
@@ -2003,6 +2040,9 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         new TurnLaneDirectGate { Center = centerEntity });
             }
             if (hasGate && !hasOtherTurn) exclusivePockets.Add(key);
+            if (TrafficWindow.Enabled && observedApproaches.Add(entry))
+                Mod.Log.Info($"[TWTL-JUNCTION] approachLanes={approachEnds.Count} matched={matched} " +
+                    $"verified={verified} alreadyClosed={alreadyClosed} newlyClosed={closed}");
             return closed;
         }
 

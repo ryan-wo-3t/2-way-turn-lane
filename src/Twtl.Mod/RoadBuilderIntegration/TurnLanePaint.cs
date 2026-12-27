@@ -23,7 +23,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
             internal Curve Curve;
             internal float Width;
             internal bool Start, End, LeftHand, NativeDivider;
-            internal Entity StartArrow, EndArrow;
+            internal bool StartExclusive, EndExclusive;
+            internal readonly List<ApproachArrow> Arrows = new List<ApproachArrow>();
             internal GameObject Root = null!;
             internal Mesh Mesh = null!;
             internal LODGroup Lod = null!;
@@ -38,8 +39,6 @@ namespace Twtl.Mod.RoadBuilderIntegration
         private readonly Dictionary<Entity, PaintedLane> paint = new Dictionary<Entity, PaintedLane>();
         private readonly List<Entity> oldPaint = new List<Entity>();
         private Material[]? paints;
-        private TurnArrow? arrow, straight;
-        private bool arrowChecked;
         private bool paintFailed;
         private int markingLod = -1;
         private float appliedDetail;
@@ -49,11 +48,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
         {
             foreach (var lane in paint.Values) RemovePaint(lane);
             paint.Clear();
-            arrow?.Dispose();
-            arrow = null;
-            straight?.Dispose();
-            straight = null;
-            arrowChecked = false;
+            pendingArrows.Clear();
             markingLod = -1;
             if (paints != null)
                 foreach (var material in paints)
@@ -86,19 +81,13 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         && physical.name == TurnLanePrefabSystem.WideLane ? 4f : 3f;
                     bool nativeDivider = HasMarkedNeighbors(lane, prefabs);
                     if (markingLod < 0) markingLod = FindMarkingLod(prefabs);
-                    if (!arrowChecked)
-                    {
-                        arrowChecked = true;
-                        arrow = TurnArrow.Find(EntityManager, prefabs, left, markingLod);
-                        straight = TurnArrow.Find(EntityManager, prefabs, left, markingLod, straight: true);
-                    }
-                    paint.TryGetValue(lane, out var old);
-                    var startArrow = CombinedArrow(lane, curve, width, true, left, old?.StartArrow ?? Entity.Null);
-                    var endArrow = CombinedArrow(lane, curve, width, false, left, old?.EndArrow ?? Entity.Null);
-                    if (old != null)
+                    bool startExclusive = start && exclusivePockets.Contains(new EntryKey(lane, true));
+                    bool endExclusive = end && exclusivePockets.Contains(new EntryKey(lane, false));
+                    if (startExclusive || endExclusive) pendingArrows.Add(lane);
+                    if (paint.TryGetValue(lane, out var old))
                     {
                         if (old.Root != null && old.Width == width && old.Start == start && old.End == end &&
-                            old.StartArrow == startArrow && old.EndArrow == endArrow &&
+                            old.StartExclusive == startExclusive && old.EndExclusive == endExclusive &&
                             old.LeftHand == left && old.NativeDivider == nativeDivider && old.Curve.Equals(curve)) continue;
                         RemovePaint(old);
                     }
@@ -108,10 +97,13 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         if (shader == null || !shader.isSupported)
                             throw new InvalidOperationException("HDRP road paint shader unavailable.");
                         paints = new Material[2];
-                        paints[0] = PaintMaterial(shader, new Color(1f, .73f, .07f));
-                        paints[1] = PaintMaterial(shader, new Color(.94f, .94f, .89f));
+                        paints[0] = PaintMaterial(shader, new Color(.79f, .57f, .045f));
+                        paints[1] = PaintMaterial(shader, new Color(.76f, .74f, .66f));
+                        // Keep the native yellow road decal off the white approach stripe.
+                        paints[1].SetFloat("colossal_DecalLayerMask", math.asfloat((int)DecalLayers.Other));
                     }
                     var item = new PaintedLane { Curve = curve, Width = width, Start = start, End = end,
+                        StartExclusive = startExclusive, EndExclusive = endExclusive,
                         LeftHand = left, NativeDivider = nativeDivider };
                     paint[lane] = item;
                     item.Mesh = new Mesh { name = "TWTL paint", hideFlags = HideFlags.DontSave };
@@ -119,16 +111,15 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     item.Root.AddComponent<MeshFilter>().sharedMesh = item.Mesh;
                     var renderer = item.Root.AddComponent<MeshRenderer>();
                     renderer.shadowCastingMode = ShadowCastingMode.Off;
+                    renderer.renderingLayerMask = 1u | ((uint)DecalLayers.Other << 8);
                     renderer.sharedMaterials = paints;
-                    var renderers = new List<Renderer> { renderer };
-                    BuildPaint(item, (float)options.TransitionLength, renderers);
-                    item.StartArrow = ReplaceCombined(item, startArrow, renderers);
-                    item.EndArrow = ReplaceCombined(item, endArrow, renderers);
+                    BuildPaint(item, (float)options.TransitionLength);
                     item.Lod = item.Root.AddComponent<LODGroup>();
-                    item.Lod.SetLODs(new[] { new LOD(0.01f, renderers.ToArray()) });
+                    item.Lod.SetLODs(new[] { new LOD(0.01f, new Renderer[] { renderer }) });
                     item.Lod.localReferencePoint = item.Mesh.bounds.center;
                     item.Lod.size = PaintLodSize();
                 }
+                if (pendingArrows.Count != 0) World.GetExistingSystemManaged<TurnArrowSystem>().Schedule(this);
             }
             catch (Exception error)
             {
@@ -138,64 +129,10 @@ namespace Twtl.Mod.RoadBuilderIntegration
             }
         }
 
-        // Vanilla chooses its decals before our graph verification. Only
-        // replace a combined arrow beside a verified, exclusive turn pocket.
-        private Entity CombinedArrow(Entity lane, Curve curve, float width, bool start, bool left, Entity previous)
-        {
-            if (arrow == null || straight == null || !exclusivePockets.Contains(new EntryKey(lane, start)))
-                return Entity.Null;
-            var edge = EntityManager.GetComponentData<Game.Common.Owner>(lane).m_Owner;
-            if (!EntityManager.HasBuffer<Game.Objects.SubObject>(edge)) return Entity.Null;
-            foreach (var sub in EntityManager.GetBuffer<Game.Objects.SubObject>(edge, true))
-            {
-                var obj = sub.m_SubObject;
-                if (!EntityManager.HasComponent<Game.Objects.Transform>(obj) ||
-                    !EntityManager.HasComponent<Game.Prefabs.PrefabRef>(obj) ||
-                    EntityManager.HasComponent<Game.Common.Deleted>(obj) || EntityManager.HasComponent<Game.Tools.Temp>(obj) ||
-                    (obj != previous && EntityManager.HasComponent<Game.Tools.Hidden>(obj))) continue;
-                var prefab = EntityManager.GetComponentData<Game.Prefabs.PrefabRef>(obj).m_Prefab;
-                if (!EntityManager.HasComponent<Game.Prefabs.LaneDirectionData>(prefab)) continue;
-                var flags = EntityManager.GetComponentData<Game.Prefabs.LaneDirectionData>(prefab);
-                if (flags.m_Forward != Game.Prefabs.LaneDirectionType.Straight ||
-                    (left ? flags.m_Right : flags.m_Left) != Game.Prefabs.LaneDirectionType.Square ||
-                    (left ? flags.m_Left : flags.m_Right) != Game.Prefabs.LaneDirectionType.None) continue;
-                var position = EntityManager.GetComponentData<Game.Objects.Transform>(obj).m_Position;
-                MathUtils.Distance(curve.m_Bezier, position, out float t);
-                if ((start ? t : 1f - t) * curve.m_Length > options.TransitionLength) continue;
-                float2 delta = (position - MathUtils.Position(curve.m_Bezier, t)).xz;
-                float2 axis = math.normalizesafe(MathUtils.Tangent(curve.m_Bezier, t).xz);
-                float side = (axis.y * delta.x - axis.x * delta.y) * (left == start ? 1 : -1);
-                if (math.abs(side - width * .5f - 1.5f) < .8f) return obj;
-            }
-            return Entity.Null;
-        }
-
-        private Entity ReplaceCombined(PaintedLane item, Entity obj, List<Renderer> renderers)
-        {
-            if (obj == Entity.Null || straight == null) return Entity.Null;
-            var pose = EntityManager.GetComponentData<Game.Objects.Transform>(obj);
-            var half = math.forward(pose.m_Rotation) * 2.5f;
-            straight.Place(item.Root.transform, pose.m_Position - half, pose.m_Position + half, renderers);
-            EntityManager.AddComponent<Game.Tools.Hidden>(obj);
-            if (!EntityManager.HasComponent<Game.Common.BatchesUpdated>(obj))
-                EntityManager.AddComponent<Game.Common.BatchesUpdated>(obj);
-            return obj;
-        }
-
         private void RemovePaint(PaintedLane item)
         {
+            RestoreArrows(item);
             item.Destroy();
-            Restore(item.StartArrow);
-            Restore(item.EndArrow);
-
-            void Restore(Entity obj)
-            {
-                if (obj == Entity.Null || !EntityManager.Exists(obj) ||
-                    EntityManager.HasComponent<Game.Common.Deleted>(obj)) return;
-                EntityManager.RemoveComponent<Game.Tools.Hidden>(obj);
-                if (!EntityManager.HasComponent<Game.Common.BatchesUpdated>(obj))
-                    EntityManager.AddComponent<Game.Common.BatchesUpdated>(obj);
-            }
         }
 
         private bool HasMarkedNeighbors(Entity lane, Game.Prefabs.PrefabSystem prefabs)
@@ -252,9 +189,13 @@ namespace Twtl.Mod.RoadBuilderIntegration
         private float PaintLodSize()
         {
             rendering ??= World.GetExistingSystemManaged<RenderingSystem>();
-            appliedDetail = math.max(.01f, rendering?.levelOfDetail ?? 1f) /
-                math.max(.01f, QualitySettings.lodBias);
-            return 10.8f * appliedDetail * RenderingUtils.CalculateDistanceFactor(markingLod);
+            float detail = math.max(.01f, rendering?.levelOfDetail ?? 1f);
+            float limit = detail * RenderingUtils.CalculateDistanceFactor(markingLod);
+            // Native decals filter out at distance. A thin mesh instead leaves
+            // isolated pixels once its 18 cm dashes project below a quarter pixel.
+            const float maxMetersPerPixel = .18f / .25f;
+            appliedDetail = math.min(limit, maxMetersPerPixel) / math.max(.01f, QualitySettings.lodBias);
+            return 10.8f * appliedDetail;
         }
 
         private void CheckPaintDetail()
@@ -275,7 +216,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
             return material;
         }
 
-        private void BuildPaint(PaintedLane item, float approach, List<Renderer> renderers)
+        private static void BuildPaint(PaintedLane item, float approach)
         {
             var vertices = new List<Vector3>();
             var yellow = new List<int>();
@@ -286,12 +227,12 @@ namespace Twtl.Mod.RoadBuilderIntegration
             {
                 if (mark.Kind == PaintKind.TurnArrow)
                 {
-                    arrow?.Place(item.Root.transform, Point(mark.From, 0), Point(mark.To, 0), renderers);
+                    PaintTurn(mark.From, mark.To, mark.Side, 0f);
                     continue;
                 }
                 bool dashed = mark.Kind == PaintKind.Dash;
                 float offset = mark.LineOffset(item.Width, item.NativeDivider);
-                float half = !dashed && item.NativeDivider ? .15f : .09f;
+                float half = !dashed && item.NativeDivider ? .13f : .09f;
                 int steps = (int)math.ceil((mark.To - mark.From) / 1.5f);
                 var p = Point(mark.From, offset - half);
                 var q = Point(mark.From, offset + half);
@@ -305,7 +246,9 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     q = s;
                 }
             }
+            foreach (var arrow in item.Arrows) PaintAdjacent(arrow);
             var mesh = item.Mesh;
+            mesh.Clear();
             if (vertices.Count >= 65535) mesh.indexFormat = IndexFormat.UInt32;
             mesh.SetVertices(vertices);
             mesh.subMeshCount = 2;
@@ -313,6 +256,54 @@ namespace Twtl.Mod.RoadBuilderIntegration
             mesh.SetTriangles(white, 1);
             mesh.RecalculateNormals();
             mesh.RecalculateBounds();
+
+            // Stock decals need the game's decal pass. Draw the bend on the
+            // same surface and LOD as the stripes, mirrored for left-hand traffic.
+            void PaintTurn(float from, float to, int side, float center)
+            {
+                const float half = .16f, radius = .74f, bend = 3.56f;
+                const int segments = 16;
+                Vector3 At(float along, float across) =>
+                    Point(math.lerp(from, to, along / 5f), center + across * side);
+                Vector3 Arc(float angle, float r) =>
+                    At(bend + math.sin(angle) * r, .22f - math.cos(angle) * r);
+
+                var outer = Arc(0, radius + half);
+                var inner = Arc(0, radius - half);
+                Quad(white, At(0, -.52f - half), At(0, -.52f + half), outer, inner);
+                for (int i = 1; i <= segments; i++)
+                {
+                    float angle = math.PI * .5f * i / segments;
+                    var nextOuter = Arc(angle, radius + half);
+                    var nextInner = Arc(angle, radius - half);
+                    Quad(white, outer, inner, nextOuter, nextInner);
+                    outer = nextOuter;
+                    inner = nextInner;
+                }
+                var a = At(4.3f + half, .46f);
+                var b = At(4.3f - half, .46f);
+                var tip = At(4.3f, 1.12f);
+                Quad(white, outer, inner, a, b);
+                Triangle(white, a, b, tip);
+                Triangle(white, a, tip, At(5, .34f));
+                Triangle(white, b, tip, At(3.6f, .34f));
+            }
+
+            void PaintAdjacent(ApproachArrow arrow)
+            {
+                int direction = arrow.Direction;
+                if (arrow.Turn)
+                {
+                    int side = item.LeftHand ? -direction : direction;
+                    PaintTurn(arrow.Station - direction * 2.5f, arrow.Station + direction * 2.5f,
+                        side, arrow.Offset + (arrow.Straight ? side * .52f : 0f));
+                }
+                if (!arrow.Straight) return;
+                Vector3 At(float along, float across) =>
+                    Point(arrow.Station + direction * along, arrow.Offset + across);
+                Quad(white, At(-2.8f, -.19f), At(-2.8f, .19f), At(.6f, -.19f), At(.6f, .19f));
+                Triangle(white, At(.6f, -.54f), At(.6f, .54f), At(2.8f, 0));
+            }
 
             Vector3 Point(float station, float side)
             {

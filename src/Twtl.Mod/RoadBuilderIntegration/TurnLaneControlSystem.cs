@@ -205,20 +205,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         ? "admitted" : "conflictHold";
                 break;
             }
-            string route = "";
-            for (int i = 0; i < nav.Length && i < 8; i++)
-            {
-                var step = nav[i];
-                string role = LaneRole(step.m_Lane);
-                if ((step.m_Flags & Game.Vehicles.CarLaneFlags.GroupTarget) != 0) role = "laneTarget";
-                if (i != 0) route += ">";
-                route += role;
-                if (role == "center")
-                {
-                    float length = EntityManager.GetComponentData<Curve>(step.m_Lane).m_Length;
-                    route += $"({(step.m_CurvePosition.y - step.m_CurvePosition.x) * length:F1}m)";
-                }
-            }
+            string route = DescribeRoute(nav);
             float speed = EntityManager.HasComponent<Game.Objects.Moving>(vehicle)
                 ? math.length(EntityManager.GetComponentData<Game.Objects.Moving>(vehicle).m_Velocity) : -1f;
             float limit = EntityManager.GetComponentData<CarNavigation>(vehicle).m_MaxSpeed;
@@ -233,6 +220,25 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     if (item.m_LaneObject == vehicle) return "yes";
                 return "no";
             }
+        }
+
+        private string DescribeRoute(DynamicBuffer<CarNavigationLane> nav)
+        {
+            string route = "";
+            for (int i = 0; i < nav.Length && i < 8; i++)
+            {
+                var step = nav[i];
+                string role = LaneRole(step.m_Lane);
+                if ((step.m_Flags & Game.Vehicles.CarLaneFlags.GroupTarget) != 0) role = "laneTarget";
+                if (i != 0) route += ">";
+                route += role;
+                if (role == "center")
+                {
+                    float length = EntityManager.GetComponentData<Curve>(step.m_Lane).m_Length;
+                    route += $"({(step.m_CurvePosition.y - step.m_CurvePosition.x) * length:F1}m)";
+                }
+            }
+            return route;
         }
 
         private string LaneRole(Entity lane)
@@ -543,6 +549,15 @@ namespace Twtl.Mod.RoadBuilderIntegration
                             RequestNewRoute(vehicle) && TrafficWindow.Enabled && wrongWay)
                             closure.Observations.ReversePlans++;
                         if (!occupyingEntry) continue;
+                        // At most one anonymous route sample per observation
+                        // window, even when the hold persists for many ticks.
+                        if (TrafficWindow.Enabled)
+                        {
+                            closure.Observations.InvalidEntry++;
+                            if (closure.Observations.InvalidEntry == 1)
+                                Mod.Log.Info($"[TWTL-HOLD] entry={LaneRole(connector)} wrongWay={wrongWay} " +
+                                    $"next={DescribeRoute(navigation)}");
+                        }
                     }
                     if (hasTurnSpace)
                     {
@@ -587,11 +602,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     if (TrafficWindow.Enabled)
                     {
                         if (admitted) closure.Observations.Allowed++;
-                        else
-                        {
-                            closure.Observations.Held++;
-                            if (!candidate.HasTurnSpace) closure.Observations.InvalidEntry++;
-                        }
+                        else closure.Observations.Held++;
                     }
                     var speed = EntityManager.GetComponentData<CarNavigation>(candidate.Vehicle);
                     // The native move system applies acceleration and braking

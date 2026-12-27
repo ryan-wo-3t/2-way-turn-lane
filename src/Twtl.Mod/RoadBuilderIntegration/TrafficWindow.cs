@@ -23,6 +23,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
         internal int MissingGraph, EntryFailed, CenterFailed, ExitFailed;
         internal int InsideRequests, CrossingReplans, MissedEntries;
         internal int ThroughRejected, SpanRejected;
+        internal int SplitRejected, SpecialRejected, BlockedRejected, PropertyRejected;
 
         internal static double Milliseconds(long ticks) => ticks * 1000.0 / Stopwatch.Frequency;
 
@@ -39,6 +40,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
             MissingGraph = EntryFailed = CenterFailed = ExitFailed = 0;
             InsideRequests = CrossingReplans = MissedEntries = 0;
             ThroughRejected = SpanRejected = 0;
+            SplitRejected = SpecialRejected = BlockedRejected = PropertyRejected = 0;
             controllerTicks = maxControllerTicks = parkingTicks = maxParkingTicks = 0;
             filterTicks = graphTicks = maxGraphTicks = 0;
             filtered = graphPasses = fullPasses = 0;
@@ -87,6 +89,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
             $"noAccess={NoAccess} outside={Outside} tooShort={TooShort} noSource={NoSource} " +
             $"geometry={Geometry} connected={Connected} directPlanChecks={DirectPlans} " +
             $"otherApproachChecks={OtherApproach} unverified={Unverified} diverted={Diverted} " +
+            $"splitRejected={SplitRejected} specialRejected={SpecialRejected} " +
+            $"blockedRejected={BlockedRejected} propertyRejected={PropertyRejected} " +
             $"invalidEntryTicks={InvalidEntry} reverseReplans={ReversePlans} routingMs={Milliseconds(RoutingTicks):F2} " +
             $"mergeConnections={MergeConnections} departureChecks={DeparturePlans} mergeRoutes={MergeRoutes} " +
             $"mergeExits={MergeExits} mergeArrivals={MergeArrivals} propertyArrivals={PropertyArrivals} " +

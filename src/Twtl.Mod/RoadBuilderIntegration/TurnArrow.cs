@@ -1,108 +1,155 @@
-using System;
 using System.Collections.Generic;
+using Colossal.Mathematics;
+using Game;
+using Game.Common;
 using Game.Prefabs;
 using Game.Rendering;
-using RoadBuilder.Utilities;
-using Unity.Collections;
 using Unity.Entities;
-using UnityEngine;
-using UnityEngine.Rendering;
+using Unity.Mathematics;
 
 namespace Twtl.Mod.RoadBuilderIntegration
 {
-    // Borrow stock direction decals once per city. No arrow entities in the
-    // path graph or save, and no copies of game assets in the mod.
-    internal sealed class TurnArrow : IDisposable
+    // Road signs are generated after the lane graph. Wait for their first
+    // culling pass before reading the render masks, including on a city load.
+    public partial class TurnArrowSystem : GameSystemBase
     {
-        private readonly RenderPrefab prefab;
-        private readonly Mesh mesh;
-        private readonly Material material;
-        private readonly MaterialPropertyBlock properties = new MaterialPropertyBlock();
-        private readonly Quaternion rotation;
+        private TurnLanePathSystem? paths;
+        private int delay;
 
-        private TurnArrow(RenderPrefab prefab, Mesh mesh, Material material, DecalProperties decal,
-            Quaternion rotation, int lod)
+        internal void Schedule(TurnLanePathSystem owner)
         {
-            this.prefab = prefab;
-            this.mesh = mesh;
-            this.material = material;
-            this.rotation = rotation;
-            var uv = decal.m_TextureArea;
-            var size = mesh.bounds.size;
-            properties.SetVector("colossal_TextureArea", new Vector4(uv.min.x, uv.min.y, uv.max.x, uv.max.y));
-            properties.SetVector("colossal_MeshSize", new Vector4(size.x, size.y, size.z, mesh.bounds.center.y));
-            properties.SetFloat("colossal_LodDistanceFactor", RenderingUtils.CalculateDistanceFactor(lod));
-            properties.SetInt("colossal_DecalLayerMask", (int)DecalLayers.Roads);
+            paths = owner;
+            if (delay == 0) delay = 2;
         }
 
-        internal static TurnArrow? Find(EntityManager manager, PrefabSystem prefabs, bool leftHand, int lod,
-            bool straight = false)
+        protected override void OnUpdate()
         {
+            if (delay == 0 || Game.SceneFlow.GameManager.instance.isGameLoading) return;
+            if (--delay == 0 && paths != null && paths.Enabled) paths.RefreshArrows();
+        }
+    }
+
+    public partial class TurnLanePathSystem
+    {
+        private readonly HashSet<Entity> pendingArrows = new HashSet<Entity>();
+
+        private readonly struct ApproachArrow
+        {
+            internal readonly Entity Object;
+            internal readonly BoundsMask Mask;
+            internal readonly float Station, Offset;
+            internal readonly int Direction;
+            internal readonly bool Straight, Turn;
+
+            internal ApproachArrow(Entity obj, BoundsMask mask, float station, float offset,
+                int direction, bool straight, bool turn)
+            {
+                Object = obj;
+                Mask = mask;
+                Station = station;
+                Offset = offset;
+                Direction = direction;
+                Straight = straight;
+                Turn = turn;
+            }
+        }
+
+        internal void RefreshArrows()
+        {
+            if (paintFailed) return;
             try
             {
-                using var query = manager.CreateEntityQuery(ComponentType.ReadOnly<LaneDirectionData>(),
-                    ComponentType.ReadOnly<ObjectGeometryData>());
-                using var candidates = query.ToEntityArray(Allocator.Temp);
-                foreach (var entity in candidates)
+                foreach (var lane in pendingArrows)
                 {
-                    var turn = manager.GetComponentData<LaneDirectionData>(entity);
-                    if (turn.m_Forward != (straight ? LaneDirectionType.Straight : LaneDirectionType.None) ||
-                        turn.m_Left != (!straight && !leftHand ? LaneDirectionType.Square : LaneDirectionType.None) ||
-                        turn.m_Right != (!straight && leftHand ? LaneDirectionType.Square : LaneDirectionType.None) ||
-                        !prefabs.TryGetSpecificPrefab<StaticObjectPrefab>(entity, out var obj) ||
-                        obj.m_Meshes == null) continue;
-                    foreach (var part in obj.m_Meshes)
+                    if (!paint.TryGetValue(lane, out var item) || !EntityManager.HasComponent<Owner>(lane)) continue;
+                    bool hadArrows = item.Arrows.Count != 0;
+                    RestoreArrows(item);
+                    var edge = EntityManager.GetComponentData<Owner>(lane).m_Owner;
+                    if (EntityManager.HasBuffer<Game.Objects.SubObject>(edge))
                     {
-                        if (part.m_IsPlaceholder || !(part.m_Mesh is RenderPrefab render) ||
-                            !render.TryGet<DecalProperties>(out var decal) ||
-                            (decal.m_LayerMask & DecalLayers.Roads) == 0 ||
-                            !render.hasGeometryAsset || render.materialCount != 1) continue;
-                        var mesh = render.ObtainMesh(0, out _);
-                        bool retained = false;
-                        try
-                        {
-                            if (mesh == null || mesh.subMeshCount != 1) continue;
-                            var material = render.ObtainMaterial(0, false);
-                            if (material == null || !material.shader.isSupported) continue;
-                            var arrow = new TurnArrow(render, mesh, material, decal, part.m_Rotation, lod);
-                            Mod.Log.Info($"[TWTL-PAINT] Using stock direction arrow {obj.name} ({render.name}).");
-                            retained = true;
-                            return arrow;
-                        }
-                        finally
-                        {
-                            if (!retained) render.Release();
-                        }
+                        foreach (var sub in EntityManager.GetBuffer<Game.Objects.SubObject>(edge, true))
+                            FindArrow(item, sub.m_SubObject);
                     }
+                    if (!hadArrows && item.Arrows.Count == 0) continue;
+                    BuildPaint(item, (float)options.TransitionLength);
+                    foreach (var arrow in item.Arrows) SetMask(arrow.Object, 0);
+                    if (TrafficWindow.Enabled)
+                        Mod.Log.Info($"[TWTL-PAINT] edge={edge} replacedArrows={item.Arrows.Count}");
                 }
-                Mod.Log.Warn($"[TWTL-PAINT] No matching turn decal among {candidates.Length} direction prefabs.");
             }
-            catch (Exception error)
+            catch (System.Exception error)
             {
-                Mod.Log.Warn("[TWTL-PAINT] Stock arrow unavailable: " + error.Message);
+                paintFailed = true;
+                ClearPaint();
+                Mod.Log.Warn("[TWTL-PAINT] Disabled surface paint: " + error.Message);
             }
-            return null;
+            finally { pendingArrows.Clear(); }
         }
 
-        internal void Place(Transform parent, Vector3 tail, Vector3 head, List<Renderer> renderers)
+        private void FindArrow(PaintedLane item, Entity obj)
         {
-            var delta = head - tail;
-            if (delta.sqrMagnitude < .01f) return;
-            var obj = new GameObject("TWTL turn arrow") { hideFlags = HideFlags.DontSave };
-            obj.transform.SetParent(parent, false);
-            obj.transform.rotation = Quaternion.LookRotation(delta) * rotation;
-            var size = mesh.bounds.size;
-            float length = Mathf.Abs((rotation * Vector3.forward).z) > .5f ? size.z : size.x;
-            if (length > 0) obj.transform.localScale = Vector3.one * (delta.magnitude / length);
-            obj.transform.position = (head + tail) * .5f - obj.transform.TransformVector(mesh.bounds.center);
-            obj.AddComponent<MeshFilter>().sharedMesh = mesh;
-            var renderer = obj.AddComponent<MeshRenderer>();
-            renderer.shadowCastingMode = ShadowCastingMode.Off;
-            renderer.sharedMaterial = material;
-            renderer.SetPropertyBlock(properties);
-            renderers.Add(renderer);
+            if (!EntityManager.HasComponent<Game.Objects.Transform>(obj) ||
+                !EntityManager.HasComponent<PrefabRef>(obj) || !EntityManager.HasComponent<CullingInfo>(obj) ||
+                EntityManager.HasComponent<Deleted>(obj) || EntityManager.HasComponent<Game.Tools.Temp>(obj) ||
+                EntityManager.HasComponent<Game.Tools.Hidden>(obj)) return;
+            var prefab = EntityManager.GetComponentData<PrefabRef>(obj).m_Prefab;
+            if (!EntityManager.HasComponent<LaneDirectionData>(prefab)) return;
+            var flags = EntityManager.GetComponentData<LaneDirectionData>(prefab);
+            var turn = item.LeftHand ? flags.m_Right : flags.m_Left;
+            var other = item.LeftHand ? flags.m_Left : flags.m_Right;
+            if (turn != LaneDirectionType.Square ||
+                (flags.m_Forward != LaneDirectionType.Straight && flags.m_Forward != LaneDirectionType.None) ||
+                (other != LaneDirectionType.Square && other != LaneDirectionType.None)) return;
+
+            var pose = EntityManager.GetComponentData<Game.Objects.Transform>(obj);
+            var curve = item.Curve;
+            MathUtils.Distance(curve.m_Bezier, pose.m_Position, out float t);
+            float2 axis = math.normalizesafe(MathUtils.Tangent(curve.m_Bezier, t).xz);
+            float alignment = math.dot(axis, math.forward(pose.m_Rotation).xz);
+            if (math.abs(alignment) < .9f) return;
+            bool start = alignment < 0;
+            if (!(start ? item.StartExclusive : item.EndExclusive) ||
+                (start ? t : 1f - t) * curve.m_Length > options.TransitionLength) return;
+            float2 delta = (pose.m_Position - MathUtils.Position(curve.m_Bezier, t)).xz;
+            float offset = axis.y * delta.x - axis.x * delta.y;
+            if (offset * (item.LeftHand == start ? 1 : -1) <= item.Width * .5f) return;
+            var mask = EntityManager.GetComponentData<CullingInfo>(obj).m_Mask;
+            if (mask == 0) return;
+            item.Arrows.Add(new ApproachArrow(obj, mask, t * curve.m_Length, offset, start ? -1 : 1,
+                flags.m_Forward == LaneDirectionType.Straight, other == LaneDirectionType.Square));
         }
 
-        public void Dispose() => prefab.Release();
+        // Only the renderer's transient mask changes. The road keeps its
+        // original prefab, lane connections and owned sign entities.
+        private void SetMask(Entity obj, BoundsMask mask)
+        {
+            // Static decals also enter the camera through the object tree.
+            // Preserve its spatial bounds and all non-rendering flags.
+            var search = World.GetExistingSystemManaged<Game.Objects.SearchSystem>();
+            var tree = search.GetStaticSearchTree(false, out var dependencies);
+            dependencies.Complete();
+            if (tree.TryGet(obj, out var bounds))
+            {
+                const BoundsMask layers = BoundsMask.AllLayers | BoundsMask.Debug;
+                bounds.m_Mask = (bounds.m_Mask & ~layers) | (mask & layers);
+                tree.Update(obj, bounds);
+            }
+            var info = EntityManager.GetComponentData<CullingInfo>(obj);
+            info.m_Mask = mask;
+            EntityManager.SetComponentData(obj, info);
+            if (!EntityManager.HasComponent<BatchesUpdated>(obj)) EntityManager.AddComponent<BatchesUpdated>(obj);
+        }
+
+        private void RestoreArrows(PaintedLane item)
+        {
+            foreach (var arrow in item.Arrows)
+            {
+                if (!EntityManager.HasComponent<CullingInfo>(arrow.Object) ||
+                    EntityManager.HasComponent<Deleted>(arrow.Object)) continue;
+                if (EntityManager.GetComponentData<CullingInfo>(arrow.Object).m_Mask == 0)
+                    SetMask(arrow.Object, arrow.Mask);
+            }
+            item.Arrows.Clear();
+        }
     }
 }
