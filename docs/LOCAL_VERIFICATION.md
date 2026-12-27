@@ -291,3 +291,73 @@ Before the next deployment, the probe was extended to request paths across two c
 The user cleared vehicles in Bonham after observing a stationary ambulance at the west end of the TWTL road. Its selected path continued east on the ordinary lane, but its vehicle remained at the same position while the game clock advanced. The controller's invalid-approach branch could set `CarNavigation.m_MaxSpeed` to zero on an ordinary preceding edge when the center was still only in route lookahead. Commit `ff38c17` removed that premature speed command. The official installed-assembly build and Unity IL/Burst postprocessor against CS2 1.6.4f1 and Road Builder 0.8.0.0 passed with zero warnings and errors. The build was deployed with CS2 closed and launched under `2wtl - dev`.
 
 The latest Bonham autosave loaded with the ambulance already cleared, so it could not serve as a direct before/after vehicle check. The earlier crowded autosave (`01-December-20-55-37`) was then loaded. Eastbound cars visibly advanced across Honeysuckle Lane; by approximately 21:26 game time the eastbound queue had largely cleared. The mod log recorded a generated 30 m entry and a separate 48.3 m center edge closed for lack of a verified left exit, with no mod error in the inspected tail. This supports that the roadwide freeze was relieved. The user reported that the intersection left turn looked correct, while the middle of the segment still did not work. A completed center-lane turn, an opposing-vehicle encounter, and the formerly stationary ambulance's later movement were not independently captured. No manual save was made over the named `TWTL Traffic Test` save.
+
+### Oakdale single-segment test, 2026-12-26
+
+CS2 1.7.0f1, working tree based on `8041cfa`, installed mod SHA-256 prefix `36FFEFC6E5E632BE`. The official build and IL/Burst processing passed. All 42 offline tests passed. The game consumed a one-launch observation request. The test used a separate save.
+
+Before upgrading Elizabeth Lane, 9,653 controller updates across the first three reporting windows skipped vehicle scans and performed zero parking indexes. The game frame heartbeat advanced by 3,771 in 60 seconds (about 63 FPS). After placement it advanced by 2,080 in a later 60-second interval (about 35 FPS). These are separate in-game samples with variable camera and tool use, not a fixed benchmark.
+
+The log reported one 30 m entry and rerouting of one ordinary left turn. Across 11 fully active reports, 1,490 parking rebuilds took 93.82 s total (about 63 ms each) and 27,332 controller passes took 62.82 s. In the last report before reloading, one entry and one transition onto a junction connector were counted. Those aggregate observations do not establish the destination or the absence of visual conflicts. The player saw no separate dedicated approach at Alderwood Street. The current entry is a graph connection into the shared lane. Section 12 of the original specification still requires a dedicated transition.
+
+The player observed two vehicles cross the center from a through lane into a custom parking lot. No generated property exit was logged and the controller counted zero property exits. The cause is unresolved. Compare with a standard lot before attributing this to a specific asset or mod. Reloading the untouched test save in the same session returned the controller to zero scans and zero indexes (2,259 skipped updates).
+
+Follow-up staged DLL SHA-256 prefix `8A697B962B0C8E1B` narrows parking work to shared road edges and adds driveway diagnostics. It passed the official toolchain and 42 offline tests. The measurements above belong to the earlier installed build.
+
+### Brookside Lane, December 26
+
+The live build remained `36FFEFC6E5E632BE`. Near the Brookside placement, the log reported two 30 m entries and two ordinary junction connectors routed via the center. The player confirmed several successful short junction turns and direct driveway crossings. No report through 15:55:07 recorded a generated property exit. The counters cover the whole city.
+
+The road panel showed 184 m. The selected garbage truck's individual preview doubled back near one intersection, traversed most of the center and turned at the other end. It stayed in the same place between 03:20 and 03:48 game time. The player reported other vehicles passing through it. The screenshots did not establish overlap or the cause of the stop.
+
+Staged DLL SHA-256 prefix `E6E75EE0E740898A` passed the installed toolchain with zero warnings and errors and the core suite passed 50/50. The 184 m offline test uses synthetic driveway intervals. The changes to routes, junction blockages, bicycle permissions, lane membership diagnostics and performance have not been verified in game. Use the [Brookside regression](TEST_PLAN.md#brookside-regression) on a disposable copy.
+
+### Maple Lane, December 26
+
+On `E6E75EE0E740898A`, the Maple Lane session from 16:10:42 to 16:17:33 included a pause. The citywide counters recorded nine center entries, nine junction exits and zero generated property exits. There were 354 checks of other approaches and zero matching direct approach checks. Repeated checks can include the same vehicle. The player saw the delivery van cross directly into the synthesis unit. Selected vehicle traces showed a side connection followed by additional road and junction lanes. This motivated matching the actual street attachment and distinguishing internal property roads from public roads.
+
+The two-direction test build `56AF20E04E3538E7` was staged in the workspace only. The installed game toolchain completed with zero warnings and errors. The staged core DLL matched the tested Release DLL. All 56 offline tests passed, including direction, unconsumed path bounds, split geometry, gap checks and telemetry reset. The tests do not run the game's navigation or movement systems. See the [Maple Lane driveway test](TEST_PLAN.md#maple-lane-driveway-test) for live verification.
+
+### Two-direction driveway trial, December 26
+
+After deployment of `56AF20E04E3538E7`, monitoring recorded one shared road edge at 17:21:46, two inbound exits, two outbound merges and two junction entries. Through the 17:23:51 sample, 499 inbound and 183 outbound checks produced 682 graph verification failures, zero route changes and zero observed driveway handoffs. Three junction exits were observed. A vehicle may account for many checks. The street name after this placement was not recorded in the log.
+
+The native lane builder marks these side connections unsafe. The ordinary car graph omits middle branching on unsafe lanes. This makes the earlier quarter-point connections suspect. The aggregate failure counter could not identify the exact failed graph query.
+
+The endpoint trial `EC361475DBAF0FE3` was staged separately. The game build had zero warnings and errors and the offline suite passed 58/58. The staged core DLL matched the tested Release DLL.
+
+### Live driveway endpoint trial, December 26
+
+The installed endpoint build recorded one shared road edge at 17:39:46. Through 17:44:21, all 18 matching route checks passed verification. There were 12 inbound route edits and six outbound edits. The controller recorded 23 center entries, eight arrivals on the property-side driveway piece, five completed merges into the travel lane and ten junction exits. It recorded zero invalid entry holds and zero reversal replans. Route edits and completed movements are separate counts. These counters cannot identify individual trips or count every eligible turn that bypassed the center.
+
+The selected vehicle samples showed a stop at the driveway, admission at 17:42:23, physical center occupancy at 17:42:27 and travel lane occupancy at 17:42:29. The route called for 15 m of center travel. The player also reported improvement. Verification covers this location only. Safe gaps under heavier traffic, completion of deliveries and behavior after reloading remain open.
+
+Over 31,407 active scans the controller averaged 0.685 ms per scan. The 17:44:21 window had a 41.98 ms maximum for the parking and building access index pass. This is a potential source of stutter. There is no matching frame-time trace to establish a cause.
+
+Later samples showed an inbound vehicle stopped in the center at 17:44:27, 17:44:29 and 17:44:31. It subsequently reached the property. On departure, the selected post van stopped on the driveway at 17:46:53 and reached the travel lane at 17:47:01. At 17:48:49 the selected delivery van was already on its entry when sampling resumed. The player reported a motorcycle turning from the curb lane. Its trace showed the entry at 17:51:06, center at 17:51:08 and property exit at 17:51:10, all at 8.33 m/s. The old log did not distinguish physical travel lanes. By 17:50:50 there had been 32 invalid entry hold ticks in aggregate. Those ticks cannot be attributed to a particular vehicle.
+
+The inside-lane trial `D0ECD2FAD5A938D5` was rolled back to `EC361475DBAF0FE3` after TWTL failed to initialize. Road Builder reported the missing center section. Traffic rejected saved lane data at two of 15 intersections on all three loads of the test copy. The cause and the effect of the rollback on those warnings have not been verified in a new session.
+
+### Braking-only trial, December 26
+
+Build `E3ACEADC941D9607` changes how inbound driveway traffic slows while waiting to enter the center or cross opposing traffic. Lane selection and the two-second sample interval remain as in `EC361475DBAF0FE3`. All 60 offline tests passed and the game adapter built without warnings or errors. All eight installed files matched the staged build. The next live check is to confirm shared center registration at the main menu before loading the test copy. The restored build was not launched separately between trials.
+
+In the 18:22 session the center registered at 18:24:51. Traffic reported zero affected nodes out of 15 before placement. At 18:26:00 the controller found one shared road edge and 12 building connectors. The selected car reached the entry at 18:27:10, occupied the center at 18:27:12 and 18:27:14, then reached the driveway at 18:27:18 and parking at 18:27:20. No sampled speed was zero. The player saw it start from the curb lane. The log only identified the approach as a road, and samples two seconds apart cannot exclude a brief stop.
+
+### Inside-lane request trial, December 26
+
+Staged build `13B1BC12B301493C` keeps the braking trial's geometry and speed control. All 62 offline tests passed and the adapter built without warnings or errors. The offline checks cover timing and queue eligibility. A live test still needs to establish how native navigation responds. Select the vehicle before it reaches the approach and keep it selected through entry. Check `from=inside`, `from=outside` or `from=unknown` on the transition to the driveway entry. The `insideRequests` counter counts requests only.
+
+The 18:36 session loaded all 15 Traffic nodes successfully. At 18:42:14 the selected vehicle entered from the inside lane, occupied the center at 18:42:16 and reached parking at 18:42:22. The player observed a brief movement toward the curb just before entry. The transition record establishes lane occupancy, but the old log cannot rule out a short steering correction or an aborted outward lane change.
+
+### Driveway curve alignment trial, December 26
+
+Build `0049FBCD14287251` starts the inbound curve on the physical inside lane at the same parameter used by the lane target. Its tangent comes from that lane. The graph still names the lane group. The build passed compilation and 62 offline core tests. Live verification is pending. On a selected inside entry, compare the connector gap (`joinGapM`) and heading change (`headingDeg`) with zero. The group reference offset (`groupGapM`) estimates the previous geometric mismatch. The `requestedSibling` flag records whether the car targeted another lane in its group while observed on that last lane. It does not establish how far it actually moved.
+
+### Standalone Road Builder lane, December 26
+
+Build `CAF49E32ADAD981C` includes the entrance curve adjustment and registers the 3 m section under the display name Two-Way Turn Lane (TWTL). It no longer creates the five-lane prototype. The official build passed without warnings or errors against Road Builder 0.8.2.0 and 62 offline tests passed. All nine deployed files matched staging. Seven local test configurations were archived and the other 60 local designs matched their pre-install hashes. No city saves were edited.
+
+Pending checks include the vehicle palette name and icon, placement between grouped car lanes, a completed driveway turn and preservation after reloading a test copy. The previous test road was not used to validate this build.
+
+The first launch of `CAF49E32ADAD981C` failed during localization setup. Cities II creates the mod instance without running field initializers. Build `1574C56BB8331648` creates the name dictionary in `OnLoad` and checks it before removal. On relaunch, the 3 m section registered before Road Builder imported 60 road designs. The game reached the main menu with Traffic enabled. One older design still referenced the retired `TWTL Research Corridor CLOSED 3m` section. The new palette entry and behavior in a loaded city remain unverified.

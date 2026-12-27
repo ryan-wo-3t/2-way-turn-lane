@@ -8,6 +8,9 @@
   </PropertyGroup>
   <Import Project="$(CSII_TOOLPATH)/Mod.props" Condition="Exists('$(CSII_TOOLPATH)/Mod.props')" />
   <Import Project="$(CSII_TOOLPATH)/Mod.targets" Condition="Exists('$(CSII_TOOLPATH)/Mod.targets')" />
+  <Target Name="DeployLaneIcon" AfterTargets="DeployWIP" Condition="'$(DeployDir)' != ''">
+    <Copy SourceFiles="$(MSBuildProjectDirectory)/Icons/TwoWayTurnLane.svg" DestinationFolder="$(DeployDir)/Icons" />
+  </Target>
   <!-- Keep the official processor and reference set, but avoid cmd.exe's 8191-character
        command limit (and shell interpretation of ampersands in user profile paths). -->
   <Target Name="RunModPostProcessor" AfterTargets="AfterBuild" BeforeTargets="DeployWIP" Condition="'$(NeedBuild)'">
@@ -29,6 +32,7 @@
     <Reference Include="Colossal.Logging"><Private>false</Private></Reference>
     <Reference Include="Colossal.IO.AssetDatabase"><Private>false</Private></Reference>
     <Reference Include="Colossal.Localization"><Private>false</Private></Reference>
+    <Reference Include="Colossal.UI"><Private>false</Private></Reference>
     <Reference Include="Colossal.Mathematics"><Private>false</Private></Reference>
     <Reference Include="Unity.Entities"><Private>false</Private></Reference>
     <Reference Include="Unity.Collections"><Private>false</Private></Reference>

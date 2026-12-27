@@ -1,0 +1,194 @@
+using Colossal.Mathematics;
+using Game.Common;
+using Game.Net;
+using Game.Vehicles;
+using Twtl.Core;
+using Unity.Entities;
+using Unity.Mathematics;
+
+namespace Twtl.Mod.RoadBuilderIntegration
+{
+    public partial class TurnLaneControlSystem
+    {
+        // Use the same zero-length GroupTarget that native navigation uses
+        // to request a particular lane in a group. Only the game initiates
+        // the lateral movement and manages the lane change and its clearance.
+        private bool RequestInside(Entity vehicle, CarCurrentLane current,
+            DynamicBuffer<CarNavigationLane> nav, int centerIndex, Entity center)
+        {
+            if (centerIndex < 1 || nav.Length >= 12) return false;
+            int at = centerIndex - 1;
+            Entity connector = nav[at].m_Lane;
+            if (!EntityManager.HasComponent<TurnLaneRoadsideEntry>(connector)) return false;
+            var turn = EntityManager.GetComponentData<TurnLaneRoadsideEntry>(connector);
+            Entity inside = turn.InsideLane;
+            if (turn.Center != center || turn.Departing || inside == Entity.Null || inside == turn.Source ||
+                !EntityManager.HasComponent<SlaveLane>(inside) ||
+                EntityManager.HasComponent<Deleted>(inside) ||
+                !EntityManager.HasComponent<LaneConnection>(connector)) return false;
+            var link = EntityManager.GetComponentData<LaneConnection>(connector);
+            Entity road = at == 0 ? current.m_Lane : nav[at - 1].m_Lane;
+            var flags = at == 0 ? current.m_LaneFlags : nav[at - 1].m_Flags;
+            var extent = at == 0 ? current.m_CurvePosition.xz : nav[at - 1].m_CurvePosition;
+            // On the approach itself, allow at least 1.5 seconds before
+            // the branch. A future approach can be selected before entering it.
+            float speed = at == 0 && EntityManager.HasComponent<Game.Objects.Moving>(vehicle)
+                ? math.length(EntityManager.GetComponentData<Game.Objects.Moving>(vehicle).m_Velocity) : 0f;
+            if (!EntityManager.HasComponent<SlaveLane>(road) || !closure.SameLane(road, turn.Source) ||
+                !closure.SameLane(inside, turn.Source) || !EntityManager.HasComponent<Curve>(road) ||
+                math.abs(extent.y - link.m_StartPosition) > .002f ||
+                !DrivewayRoute.CanRequestInside(nav.Length, extent.x, extent.y,
+                    EntityManager.GetComponentData<Curve>(road).m_Length,
+                    (flags & Game.Vehicles.CarLaneFlags.FixedLane) != 0,
+                    (flags & Game.Vehicles.CarLaneFlags.GroupTarget) != 0, speed) ||
+                !MatchesDriveway(turn, connector, nav, centerIndex)) return false;
+            EntityManager.GetBuffer<CarNavigationLane>(vehicle).Insert(at, new CarNavigationLane
+            {
+                m_Lane = inside,
+                m_CurvePosition = new float2(extent.y),
+                m_Flags = Game.Vehicles.CarLaneFlags.FixedLane | Game.Vehicles.CarLaneFlags.GroupTarget
+            });
+            current.m_LaneFlags |= Game.Vehicles.CarLaneFlags.UpdateOptimalLane;
+            EntityManager.SetComponentData(vehicle, current);
+            if (TrafficWindow.Enabled) closure.Observations.InsideRequests++;
+            return true;
+        }
+
+        // The target is a hint on the existing street, not another edge.
+        // Keep conflict checks active while the native lane change is in progress.
+        private bool IsInsideTarget(Entity current, CarNavigationLane hint, Entity entry, Entity center)
+        {
+            if ((hint.m_Flags & Game.Vehicles.CarLaneFlags.GroupTarget) == 0 ||
+                hint.m_CurvePosition.x != hint.m_CurvePosition.y ||
+                !EntityManager.HasComponent<TurnLaneRoadsideEntry>(entry)) return false;
+            var turn = EntityManager.GetComponentData<TurnLaneRoadsideEntry>(entry);
+            return !turn.Departing && turn.Center == center && turn.InsideLane == hint.m_Lane &&
+                closure.SameLane(current, turn.Source);
+        }
+
+        private bool MatchesDriveway(TurnLaneRoadsideEntry movement, Entity entry,
+            DynamicBuffer<CarNavigationLane> nav, int index)
+        {
+            if (!closure.FindDrivewayExit(movement, out Entity exit) ||
+                !EntityManager.HasComponent<LaneConnection>(entry)) return false;
+            int i = index;
+            while (i < nav.Length && nav[i].m_Lane == movement.Center) i++;
+            if (i == nav.Length || nav[i].m_Lane != exit) return false;
+            var a = EntityManager.GetComponentData<LaneConnection>(entry);
+            var b = EntityManager.GetComponentData<LaneConnection>(exit);
+            return math.abs(nav[index].m_CurvePosition.x - a.m_EndPosition) < .002f &&
+                math.abs(nav[i - 1].m_CurvePosition.y - b.m_StartPosition) < .002f;
+        }
+
+        // The current curve target leads the vehicle. Use the straight-line
+        // distance from that target to the branch as a conservative bound,
+        // including on curved lanes and in the reverse center direction.
+        private float ApproachLimit(Entity vehicle, CarCurrentLane current, Entity connector,
+            float nativeCap)
+        {
+            if (!EntityManager.HasComponent<LaneConnection>(connector) ||
+                !EntityManager.HasComponent<Curve>(current.m_Lane) ||
+                !EntityManager.HasComponent<Game.Prefabs.PrefabRef>(vehicle)) return 0;
+            var link = EntityManager.GetComponentData<LaneConnection>(connector);
+            if (!closure.SameLane(current.m_Lane, link.m_StartLane) ||
+                math.abs(current.m_CurvePosition.z - link.m_StartPosition) > .002f) return 0;
+            var prefab = EntityManager.GetComponentData<Game.Prefabs.PrefabRef>(vehicle).m_Prefab;
+            if (!EntityManager.HasComponent<Game.Prefabs.ObjectGeometryData>(prefab) ||
+                !EntityManager.HasComponent<Game.Prefabs.CarData>(prefab)) return 0;
+            var curve = EntityManager.GetComponentData<Curve>(current.m_Lane).m_Bezier;
+            float remaining = math.distance(MathUtils.Position(curve, current.m_CurvePosition.x),
+                MathUtils.Position(curve, link.m_StartPosition));
+            float front = EntityManager.GetComponentData<Game.Prefabs.ObjectGeometryData>(prefab).m_Bounds.max.z;
+            float braking = EntityManager.GetComponentData<Game.Prefabs.CarData>(prefab).m_Braking;
+            return DrivewayRoute.YieldSpeed(math.min(nativeCap, (float)options.SpeedLimit), remaining,
+                front, (float)options.StandstillClearance, braking);
+        }
+
+        private bool ShouldYieldAtExit(Entity vehicle, Entity center, DynamicBuffer<CarNavigationLane> nav,
+            out Entity inboundExit)
+        {
+            inboundExit = Entity.Null;
+            int i = 0;
+            while (i < nav.Length && nav[i].m_Lane == center) i++;
+            if (i == nav.Length) return false;
+            Entity exit = nav[i].m_Lane;
+            if (!EntityManager.HasComponent<TurnLaneRoadsideExit>(exit)) return false;
+            var turn = EntityManager.GetComponentData<TurnLaneRoadsideExit>(exit);
+            if (turn.Center != center) return false;
+            if (!turn.Departing)
+            {
+                inboundExit = exit;
+                return !CrossingClear(vehicle, turn.Edge, exit, false);
+            }
+            if (!EntityManager.HasComponent<LaneConnection>(exit)) return false;
+            var merge = EntityManager.GetComponentData<LaneConnection>(exit);
+            if (i + 1 >= nav.Length || !closure.SameLane(nav[i + 1].m_Lane, merge.m_EndLane))
+                return false; // Native navigation owns recovery from a changed route.
+            Entity target = nav[i + 1].m_Lane;
+            if (!EntityManager.HasComponent<Curve>(target)) return false;
+            var receiving = EntityManager.GetComponentData<Curve>(target);
+            if (!GapOnLane(vehicle, target, merge.m_EndPosition * receiving.m_Length)) return true;
+            // Cars approaching the same merge may still be on the previous
+            // half of the edge. Include that half in the rear gap.
+            if (!EntityManager.HasBuffer<Game.Net.SubLane>(turn.Edge)) return false;
+            foreach (var item in EntityManager.GetBuffer<Game.Net.SubLane>(turn.Edge, true))
+            {
+                Entity lane = item.m_SubLane;
+                if (!EntityManager.HasComponent<EdgeLane>(lane) ||
+                    EntityManager.HasComponent<MasterLane>(lane) ||
+                    !closure.ContinuesOnEdge(lane, target, turn.Edge)) continue;
+                float distance = EntityManager.GetComponentData<Curve>(lane).m_Length +
+                    merge.m_EndPosition * receiving.m_Length;
+                if (!GapOnLane(vehicle, lane, distance)) return true;
+            }
+            return false;
+        }
+
+        // Before crossing the opposing carriageway, examine only physical
+        // lanes of this edge. The connector's center end gives travel direction.
+        private bool CrossingClear(Entity vehicle, Entity edge, Entity connector, bool departing)
+        {
+            if (!EntityManager.HasBuffer<Game.Net.SubLane>(edge) ||
+                !EntityManager.HasComponent<Curve>(connector)) return false;
+            var curve = EntityManager.GetComponentData<Curve>(connector).m_Bezier;
+            float2 travel = math.normalizesafe(MathUtils.Tangent(curve, departing ? 1 : 0).xz);
+            float3 crossing = MathUtils.Position(curve, .5f);
+            foreach (var sub in EntityManager.GetBuffer<Game.Net.SubLane>(edge, true))
+            {
+                Entity lane = sub.m_SubLane;
+                if (!EntityManager.HasComponent<EdgeLane>(lane) ||
+                    !EntityManager.HasComponent<Game.Net.CarLane>(lane) ||
+                    EntityManager.HasComponent<MasterLane>(lane) ||
+                    !EntityManager.HasComponent<Curve>(lane) || closure.ContainsCenter(lane) ||
+                    EntityManager.HasComponent<Deleted>(lane)) continue;
+                var other = EntityManager.GetComponentData<Curve>(lane);
+                if (MathUtils.Distance(other.m_Bezier, crossing, out float t) > 45) continue;
+                float2 along = math.normalizesafe(MathUtils.Tangent(other.m_Bezier, t).xz);
+                if (math.dot(travel, along) > -.6f) continue;
+                float station = t * other.m_Length +
+                    math.dot(crossing.xz - MathUtils.Position(other.m_Bezier, t).xz, along);
+                if (station < -2f || station > other.m_Length + 45f) continue;
+                if (!GapOnLane(vehicle, lane, station)) return false;
+            }
+            return true;
+        }
+
+        private bool GapOnLane(Entity vehicle, Entity lane, float station)
+        {
+            if (!EntityManager.HasBuffer<LaneObject>(lane)) return false;
+            float length = EntityManager.GetComponentData<Curve>(lane).m_Length;
+            foreach (var item in EntityManager.GetBuffer<LaneObject>(lane, true))
+            {
+                Entity other = item.m_LaneObject;
+                if (other == vehicle || !EntityManager.Exists(other) ||
+                    EntityManager.HasComponent<Deleted>(other)) continue;
+                var positions = item.m_CurvePosition * length - station;
+                float speed = EntityManager.HasComponent<Game.Objects.Moving>(other)
+                    ? math.length(EntityManager.GetComponentData<Game.Objects.Moving>(other).m_Velocity) : 0;
+                if (!DrivewayRoute.MergeGap(math.cmin(positions), math.cmax(positions), speed,
+                    (float)options.StandstillClearance, (float)options.ReactionSeconds)) return false;
+            }
+            return true;
+        }
+    }
+}

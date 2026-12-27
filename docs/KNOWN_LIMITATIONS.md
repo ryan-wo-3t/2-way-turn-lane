@@ -1,6 +1,10 @@
 # Known limitations
 
-## Current implementation (2026-12-06)
+## Selectable lane (2026-12-26)
+
+The current build registers a single 3 m Road Builder section for ordinary asphalt roads. The palette, grouped lane variants, asymmetric layouts and save reload still need live checks. The prior Oakdale trial confirmed turns through the center on the five-lane test road. A brief steering correction prompted a change to the entrance curve. This change still needs visual confirmation.
+
+## Earlier test history (2026-12-06)
 
 - On December 6, node exits into an adjacent drivable TWTL center were excluded from both native and synthesized left-turn exits. The car controller also rejects a visible route that continues from a node exit directly into another TWTL center. Newly closed junction links trigger native route replanning for approaching cars, while cars already on a closing link finish it. This prevents a left-turn classification from authorizing continuous center-lane travel across neighboring road pieces. The change passed the installed CS2 1.7.0f1 and Road Builder build with no warnings; it has not been retested in the game. Use the disposable test city for the next live check.
 - The installed game updated to **CS2 1.7.0f1** on December 2. The mod compiles and deploys against its installed assemblies and Road Builder 0.8.0.0 with no warnings. The in-game modding toolchain still reports that repair is required, although the local command-line build succeeds. In the disposable Bonham driveway save, both added parking lots are road-connected and occupied. The mod now joins an indirect parking entrance through its existing road-owned access lane and prepares one center-to-building route on Honeysuckle Lane. Road path preview displayed a path into the south parking lot. Temporary live tracing in two runs showed cars occupying the shared center and leaving through node lanes; one car traversed two adjacent center edges before its node exit. No traced car used the generated roadside exit. A car physically traversing the center-to-parking route, opposing traffic clearance, and the north lot's center access have **not** been verified. The temporary trace was removed from source after the run; the named Bonham save was not overwritten. The previous 1.6.4f1 run prepared no roadside route on that edge.

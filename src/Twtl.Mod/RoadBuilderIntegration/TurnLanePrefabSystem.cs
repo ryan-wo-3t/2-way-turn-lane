@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using Game;
 using Game.Prefabs;
 using RoadBuilder.Domain.Components.Prefabs;
-using RoadBuilder.Domain.Configurations;
 using RoadBuilder.Domain.Enums;
 using RoadBuilder.Systems;
 using UnityEngine;
@@ -18,39 +17,23 @@ namespace Twtl.Mod.RoadBuilderIntegration
     public partial class TurnLanePrefabSystem : GameSystemBase
     {
         public const string PrefabName = "TWTL VIRTUAL-LANE GRAPH TEST 3m";
-        public const string DrivableRoadId = "TWTL_DRIVABLE_FIVE_LANE_SIDEWALK_TEST_ROAD_V3";
         private const string NativeSectionName = "Invisible Car Twoway Section 3";
         private const string NativeLaneName = "Invisible Car Twoway Lane 3";
         private const string VirtualLaneName = "TWTL ZERO-WIDTH NON-ROAD LANE GRAPH TEST";
         private const string VirtualPieceName = "TWTL ZERO-WIDTH NON-ROAD PIECE GRAPH TEST";
         private const string SideLaneName = "Car Drive Section 3";
-        private const string SidewalkSectionName = "Sidewalk With Parking 6";
-        private const RoadAddons RequiredAddons = RoadAddons.HasUndergroundWaterPipes |
-            RoadAddons.HasUndergroundElectricityCable | RoadAddons.GeneratesZoningBlocks;
+        public const string DisplayName = "Two-Way Turn Lane (TWTL)";
+        internal static string Icon = "coui://roadbuildericons/RB_ArrowBoth.svg";
         private bool registered;
-        private bool drivableRoadAttempted;
         private bool failed;
 
         protected override void OnUpdate()
         {
-            if (failed) return;
+            if (failed || registered) return;
             var catalogue = World.GetExistingSystemManaged<RoadBuilderGenerationDataSystem>();
-            if (registered)
-            {
-                if (catalogue != null &&
-                    catalogue.NetSections.ContainsKey(PrefabName) &&
-                    catalogue.NetSections.ContainsKey(SideLaneName) &&
-                    catalogue.NetSections.ContainsKey(SidewalkSectionName))
-                {
-                    if (!drivableRoadAttempted)
-                    {
-                        drivableRoadAttempted = true;
-                        RegisterRoad();
-                    }
-                }
-                return;
-            }
-            if (catalogue?.RoadGenerationData == null ||
+            // Register during section discovery. Waiting for the finished road
+            // catalogue lets Road Builder import saved roads without the lane.
+            if (catalogue == null ||
                 !catalogue.NetSections.TryGetValue(NativeSectionName, out var native) ||
                 !catalogue.NetSections.TryGetValue(SideLaneName, out var drive) ||
                 !catalogue.NetLanes.TryGetValue(NativeLaneName, out var expectedLane)) return;
@@ -142,10 +125,14 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 laneInfo.RequireAny = RoadCategory.Road;
                 laneInfo.RequireNone = RoadCategory.NonRoad;
                 laneInfo.NoDirection = true;
+                laneInfo.GroundTexture = LaneGroundType.Asphalt;
+                laneInfo.FrontThumbnail = laneInfo.BackThumbnail = Icon;
+                laneInfo.LaneThumbnails = new[] { "coui://roadbuildericons/Thumb_CarLane.svg" };
+                section.AddOrGetComponent<UIObject>().m_Icon = Icon;
                 if (!prefabSystem.AddPrefab(section))
-                    throw new InvalidOperationException("PrefabSystem rejected virtual-lane graph section.");
+                    throw new InvalidOperationException("PrefabSystem rejected the shared turn lane.");
                 registered = true;
-                Mod.Log.Info("Registered Road Builder shared center with an independent two-way graph lane and asphalt surface.");
+                Mod.Log.Info($"Registered Road Builder shared center as {DisplayName} (3 m).");
             }
             catch (Exception error)
             {
@@ -154,62 +141,19 @@ namespace Twtl.Mod.RoadBuilderIntegration
             }
         }
 
-        private void RegisterRoad()
+        // Road Builder uses the asset name as its persistent section key.
+        // Localize it in the palette without invalidating existing road files.
+        internal sealed class LaneNames : Colossal.IDictionarySource
         {
-            try
+            public IEnumerable<KeyValuePair<string, string>> ReadEntries(
+                IList<Colossal.IDictionaryEntryError> errors, Dictionary<string, int> indexCounts)
             {
-                var builder = World.GetExistingSystemManaged<RoadBuilderSystem>();
-                if (builder == null) throw new InvalidOperationException("Road Builder road system is unavailable.");
-                if (builder.Configurations.TryGetValue(DrivableRoadId, out var existing))
-                {
-                    var existingAddons = existing.Config?.Addons ?? 0;
-                    if ((existingAddons & RequiredAddons) != RequiredAddons)
-                        Mod.Log.Warn("Existing saved turn-lane road lacks utility/zoning addons; leaving its configuration untouched.");
-                    return;
-                }
-                var generation = World.GetExistingSystemManaged<RoadBuilderGenerationDataSystem>()?.RoadGenerationData;
-                if (generation == null || generation.ZoneBlockPrefab == null)
-                    throw new InvalidOperationException("Road Builder zoning or generation data is unavailable.");
-                // These are the exact section keys used by Road Builder 0.8.0's
-                // underground water/electricity generation. Refuse the helper
-                // road if its utility dependencies are incomplete.
-                foreach (string name in new[]
-                {
-                    "Sewage Pipe Section 1.5", "Pipeline Spacing Section 1",
-                    "Ground Cable Section 1", "Water Pipe Section 1",
-                    "Stormwater Pipe Section 1.5"
-                })
-                    if (!generation.NetSectionPrefabs.ContainsKey(name))
-                        throw new InvalidOperationException("Road Builder utility section missing: " + name);
-                var roadLanes = new List<LaneConfig>
-                {
-                    new LaneConfig { SectionPrefabName = SidewalkSectionName, Invert = true },
-                    new LaneConfig { SectionPrefabName = SideLaneName, Invert = true },
-                    new LaneConfig { SectionPrefabName = SideLaneName, Invert = true },
-                    new LaneConfig { SectionPrefabName = PrefabName },
-                    new LaneConfig { SectionPrefabName = SideLaneName },
-                    new LaneConfig { SectionPrefabName = SideLaneName },
-                    new LaneConfig { SectionPrefabName = SidewalkSectionName }
-                };
-                var config = new RoadConfig
-                {
-                    ID = DrivableRoadId,
-                    Name = "TWTL Five Lane Road",
-                    Version = RoadBuilderSerializeSystem.CURRENT_VERSION,
-                    Category = RoadCategory.Road,
-                    Addons = RequiredAddons,
-                    SpeedLimit = 80f,
-                    ToolbarState = ShowInToolbarState.Show,
-                    Lanes = roadLanes
-                };
-                if (builder.AddPrefab(config) == null)
-                    throw new InvalidOperationException("Road Builder rejected virtual-lane graph road.");
-                Mod.Log.Info("Registered Road Builder five-lane road; saved V3 road ID retained.");
+                yield return new KeyValuePair<string, string>("Assets.NAME[" + PrefabName + "]", DisplayName);
+                yield return new KeyValuePair<string, string>("Assets.DESCRIPTION[" + PrefabName + "]",
+                    "Place one 3 m shared turn lane between opposing car lanes. Keep the approaches clear of medians and barriers.");
             }
-            catch (Exception error)
-            {
-                Mod.Log.Error(error, "Turn-lane road registration failed.");
-            }
+
+            public void Unload() { }
         }
     }
 }

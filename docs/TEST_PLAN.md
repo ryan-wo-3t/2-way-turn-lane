@@ -103,6 +103,42 @@ After the baseline, test one optional mod at a time: Traffic, Network Tools, Acc
 
 ## Performance protocol
 
+### Traffic observation checks
+
+The optional launch argument `--twtl-observe` enables local aggregate records tagged `[TWTL-OBS]` in `Logs/TwoWayTurnLane.log` on a build with this feature. Remove the argument and restart for normal play. Observation adds no vehicle commands. Normal turn control still operates on roads with shared centers.
+
+For a single launch through a launcher, put the exact text `TWTL-OBS-ONCE` in `ModsSettings/TwoWayTurnLane/observe-next-launch.txt` under the game's user data directory. The mod consumes this request at startup. Check for the observation enabled message before testing.
+
+Once per 30 seconds of elapsed time, on the next simulation update, the observer rotates through up to 64 matching cars and reads at most 12 navigation entries per car. A pause may delay a report. It never catches up with a burst of missed samples. No vehicle IDs, coordinates or complete paths are logged.
+
+- `scans` and `skipped` count active and idle controller updates. `controllerMs` is cumulative time in active updates and `maxControllerMs` is the slowest one. Divide by scans only when nonzero.
+- `indexes`, `parkingMs` and `maxParkingMs` describe parking index builds separately. These exclude the rest of network refresh work. `sampleMs` measures observation overhead before logging.
+- `cars` counts matches to the controller query. `sampled` is the subset inspected, including `empty` navigation buffers. `turnAhead` counts sampled cars with a qualifying turn flag on a junction lane across opposing traffic. `turnAtBufferEnd` counts first such turns at the end of the visible buffer. `sideAhead` counts cars with a side connection. Counts can overlap. These snapshots cannot establish driver intent, a completed turn or a valid driveway route.
+- The controller counts all supported centers independently of the rotating sample. `allowedTicks` and `heldTicks` count decisions, so waiting vehicles can count repeatedly. `entered` counts transitions from an existing admission into the center. `foundInside` counts occupants discovered without an admission. `junctionExits` and `propertyExits` count observed transitions onto qualifying junction and generated property connectors. A vehicle can traverse a short connector between observations. These counters cannot establish arrival at a destination.
+- In the follow-up build, `noAccess` counts center evaluations with no indexed parking or inbound side connection. `outside` counts candidates outside the permitted distance or segment range, `tooShort` counts short centers or approaches, `noSource` counts missing eligible inner lanes and `geometry` counts invalid offsets, tangents or curves. `connected` counts successful connector evaluations, including reused connections. These are repeated checks across refreshes, not counts of distinct driveways or cars.
+
+For a single-site comparison, first confirm zero active centers in a settled baseline window. Use a separately named test save. Upgrade only the short approach to the intended turn with the V3 five-lane sidewalk road. Leave the downstream segment and opposite approach alone. At 1× allow routes to update and compare multiple windows. Verify ordinary traffic still flows and inspect the exit visually. If other shared centers are active the aggregate counters cannot distinguish sites.
+
+Use a disposable save. Check an ordinary city after load, add the first supported road, edit a junction, remove the last supported road, then switch cities. In a settled city without centers, expect skipped updates, zero scans and zero parking indexes. Adding a center must resume scans before cars use the lane. Removing it must retire generated links and restore gated turns. Check that an unrelated lane edit never suppresses control of an existing center elsewhere. Compare identical scenes with observation off to measure its overhead.
+
+### Brookside regression
+
+1. On a test copy, place the 184 m layout and check both short junction turns. Select the vehicle itself for route inspection. A route must not hook back through the center to the opposite intersection. Confirm that the vehicle moves, ordinary traffic does not clip through it and adjacent segments stay separate.
+2. In observation mode, `TWTL-SELECTED` samples the selected car every two seconds during active control. Compare its current and changing lane roles, native lane object membership, actual and requested speeds, controller decision and upcoming route. Signed center distances follow curve coordinates. A missing lane object buffer gives unknown membership. These checks cannot establish geometric overlap on their own.
+3. Compare fresh trips into an industrial driveway and a regular parking lot. Verify a protected left approach, the correct destination, unaffected right turns and through traffic. Record departing traffic separately. Check bicycle routing independently of the painted markings and tool overlay.
+4. `directPlanChecks` and `otherApproachChecks` count repeated checks for indexed destinations. `unverified` counts failed graph or exit checks. `diverted` counts route changes. Confirm actual use with `entered`, `propertyExits` and visual inspection. Compare `routingMs`, `invalidEntryTicks` and `reverseReplans` when the preview flickers. Remove and rebuild the driveway, then reload to verify the junction restriction updates.
+
+### Maple Lane driveway test
+
+1. Use the Oakdale TWTL test copy. Place the section between Franklin and Bramblewood and run at 1×. Watch newly planned trips at the synthesis unit or refinery. Select a vehicle early enough to see its approach.
+2. On an inbound left turn look for travel lane → entry → center → exit → driveway. Compare `directPlanChecks`, `diverted`, `propertyExits` and `propertyArrivals`. In the endpoint trial the last counter records arrival on the short driveway piece. Check visually that the car continues into the property.
+3. On an outbound left turn check that the car yields to crossing traffic, uses a short stretch of center, waits for a gap if needed and merges in the correct direction. Compare `departureChecks`, `mergeRoutes`, `mergeExits` and `mergeArrivals`. The last counter requires observation on the receiving road. A stationary car after the gap clears needs investigation.
+4. Check the opposite side of the street, right turns, through traffic and the short left onto Bramblewood. Watch for flickering routes, U-turns, clipping or queues. Compare `yieldTicks`, `spanRejected`, `throughRejected`, `unverified` and controller timing. Counts cover all active roads and a single trip can span several reporting windows. Confirm individual movements visually.
+
+5. For the endpoint trial, each failed graph check increments one of `missingGraph`, `entryFailed`, `centerFailed` or `exitFailed`. Compare their sum with `unverified`. A partial native turn skipped before graph checks can increment `spanRejected`. Verify the original near-side turns still work and the driveway pieces disappear on a rebuild.
+
+### Controlled comparisons
+
 Use the same save, camera, simulation speed, population, game branch and playset. Compare mod disabled/enabled with diagnostics off, then capture explicitly. Include no eligible roads, 10/100/1000 corridors, congested approaches, opposing turns, trams and concurrent road edits. Warm up, record at least five equal simulation windows, report median/p95 controller time, request count, active/overdue holds, allocations, job stalls and frame/simulation throughput. Include core indexes and cleanup rates. Do not extrapolate the three-request offline cold timing to a city.
 
 Store exact commands, compiler outputs, logs, screenshots/video, timestamps, versions and acceptance IDs. Do not publish saves or proprietary DLLs without appropriate permission. Return the native API review and experiment evidence for independent review before adding traffic actuation.
