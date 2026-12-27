@@ -220,6 +220,213 @@ internal static class Program
             Assert(window.Record(12 + interval, 0, true));
             Assert(window.Scans == 0 && window.Skipped == 10001 && window.Indexes == 0);
         });
+        Test("graph timing separates skipped updates from full and partial passes", () =>
+        {
+            var window = new TrafficWindow();
+            long second = Stopwatch.Frequency;
+            window.Reset(0);
+            window.RecordFilter(second, false);
+            window.RecordFilter(0, true);
+            window.RecordGraph(2 * second, true, 64);
+            window.RecordGraph(second, false, 64);
+            string report = window.ToString();
+            Assert(report.Contains("sharedEdges=64 filtered=1 filterMs=1000"));
+            Assert(report.Contains("graphPasses=2 fullPasses=1 graphMs=3000"));
+            Assert(report.Contains("maxGraphMs=2000"));
+            window.Reset(30 * second);
+            report = window.ToString();
+            Assert(report.Contains("sharedEdges=64 filtered=0 filterMs=0"));
+            Assert(report.Contains("graphPasses=0 fullPasses=0 graphMs=0"));
+            Assert(report.Contains("maxGraphMs=0"));
+        });
+        Test("junctions only allow one-way legal turns out of a shared center", () =>
+        {
+            for (int bits = 0; bits < 16; bits++)
+                Assert(TransitCut.AllowsJunctionExit((bits & 1) != 0, (bits & 2) != 0,
+                    (bits & 4) != 0, (bits & 8) != 0) == (bits == 9));
+        });
+        Test("approaching a junction from either interior direction remains legal", () =>
+        {
+            Assert(TransitCut.EntersFromJunction(0, .15f));
+            Assert(TransitCut.EntersFromJunction(1, .85f));
+            Assert(!TransitCut.EntersFromJunction(.15f, 0));
+            Assert(!TransitCut.EntersFromJunction(.85f, 1));
+            Assert(!TransitCut.EntersFromJunction(.25f, .5f));
+            Assert(!TransitCut.EntersFromJunction(1, 1));
+        });
+        Test("paint follows both road widths with the dashes on the inside", () =>
+        {
+            var marks = LanePaint.Plan(120, 30, true, true, false);
+            foreach (var line in marks.Where(x => x.Kind != PaintKind.TurnArrow))
+            {
+                float inset = line.Kind == PaintKind.Dash ? .32f : 0;
+                Assert(line.LineOffset(3) == line.Side * (1.5f - inset));
+                Assert(line.LineOffset(4) == line.Side * (2f - inset));
+                Throws<ArgumentOutOfRangeException>(() => line.LineOffset(0));
+            }
+        });
+        Test("stock dividers get only inner dashes and a white approach overlay", () =>
+        {
+            foreach (bool left in new[] { false, true })
+            foreach (float width in new[] { 3f, 4f })
+            {
+                var paint = LanePaint.Plan(120, 30, true, true, left, nativeDivider: true).ToList();
+                var solids = paint.Where(p => p.Kind == PaintKind.Solid).ToList();
+                Assert(solids.Count == 2 && solids.All(p => !p.Yellow));
+                Assert(solids.Single(p => p.From == 0).Side == (left ? 1 : -1));
+                Assert(solids.Single(p => p.To == 120).Side == (left ? -1 : 1));
+                var dashes = paint.Where(p => p.Kind == PaintKind.Dash).ToList();
+                Assert(dashes.Count == 14 && dashes.All(p => p.Yellow && p.From >= 30 && p.To <= 90));
+                Assert(dashes.All(p => Math.Abs(p.LineOffset(width, true)) <
+                    Math.Abs(solids[0].LineOffset(width, true))));
+            }
+        });
+        Test("each pair faces inward across a two metre gap and mirrors with traffic", () =>
+        {
+            foreach (bool left in new[] { false, true })
+            foreach (int length in new[] { 14, 65, 101, 260 })
+            {
+                var arrows = LanePaint.Plan(length, 30, false, false, left, true)
+                    .Where(p => p.Kind == PaintKind.TurnArrow).ToList();
+                Assert(arrows.Count == 2 * Math.Ceiling(length / 100d));
+                for (int i = 0; i < arrows.Count; i += 2)
+                {
+                    var a = arrows[i];
+                    var b = arrows[i + 1];
+                    Assert(a.From < a.To && b.From > b.To && Math.Abs(b.To - a.To - 2f) < .001f);
+                    Assert(a.Side == (left ? 1 : -1) && b.Side == -a.Side);
+                }
+            }
+        });
+        Test("turn substitution stays on the same receiving road", () =>
+        {
+            Assert(TransitCut.SameTurnDestination(true, 1, 2, 2));
+            Assert(TransitCut.SameTurnDestination(false, 1, 2, 2));
+            Assert(!TransitCut.SameTurnDestination(false, 1, 2, 3));
+            Assert(!TransitCut.SameTurnDestination(false, 1, 1, 1));
+            Assert(!TransitCut.SameTurnDestination(true, 1, 1, 1));
+            Assert(!TransitCut.SameTurnDestination(false, 1, 0, 0));
+        });
+        Test("opposing driveway lookup considers only the access passed before the turn", () =>
+        {
+            var mouths = new List<float> { 12, 37, 74 };
+            Assert(DrivewayRoute.PreviousAccess(mouths, 50, 1) == 13);
+            Assert(DrivewayRoute.PreviousAccess(mouths, 50, -1) == 24);
+            Assert(float.IsPositiveInfinity(DrivewayRoute.PreviousAccess(mouths, 8, 1)));
+            Assert(float.IsPositiveInfinity(DrivewayRoute.PreviousAccess(mouths, 80, -1)));
+        });
+        Test("staggered driveways delay entry in both directions without extending a short run", () =>
+        {
+            Assert(Math.Abs(DrivewayRoute.LaterEntry(.3f, .45f, 100, 20) - .39f) < .001f);
+            Assert(Math.Abs(DrivewayRoute.LaterEntry(.7f, .55f, 100, 20) - .61f) < .001f);
+            Assert(DrivewayRoute.LaterEntry(.3f, .45f, 100, float.PositiveInfinity) == .3f);
+            Assert(DrivewayRoute.LaterEntry(.3f, .35f, 100, 12) == .3f);
+            Assert(DrivewayRoute.LaterEntry(.3f, .45f, 100, 40) == .3f);
+        });
+        Test("missed driveway requires both vehicle and navigation target beyond the branch", () =>
+        {
+            Assert(DrivewayRoute.PassedEntry(.68f, .64f, .6f, 100));
+            Assert(!DrivewayRoute.PassedEntry(.68f, .58f, .6f, 100));
+            Assert(!DrivewayRoute.PassedEntry(.58f, .64f, .6f, 100));
+            Assert(!DrivewayRoute.PassedEntry(.68f, .61f, .6f, 100));
+            Assert(!DrivewayRoute.PassedEntry(.68f, float.NaN, .6f, 100));
+        });
+        Test("queue recovery only considers nearby opposing traffic ahead", () =>
+        {
+            Assert(DrivewayRoute.OpposingQueue(-1, 12, 13));
+            Assert(!DrivewayRoute.OpposingQueue(1, 12, 13));
+            Assert(!DrivewayRoute.OpposingQueue(0, 12, 13));
+            Assert(!DrivewayRoute.OpposingQueue(-1, -9, 13));
+            Assert(!DrivewayRoute.OpposingQueue(-1, 31, 32));
+        });
+        Test("shared lane uses outer solid yellow, inner yellow dashes and opposing white arrows", () =>
+        {
+            var paint = LanePaint.Plan(60, 30, false, false, false).ToList();
+            foreach (int side in new[] { -1, 1 })
+            {
+                var edge = paint.Single(p => p.Side == side && p.Kind == PaintKind.Solid);
+                Assert(edge.Yellow && edge.From == 0 && edge.To == 60);
+                var dashes = paint.Where(p => p.Side == side && p.Kind == PaintKind.Dash).ToList();
+                Assert(dashes.Count == 7 && dashes.All(p => p.Yellow && p.To - p.From == 3));
+                Assert(dashes[1].From - dashes[0].To == 6);
+                var arrow = paint.Single(p => p.Side == side && p.Kind == PaintKind.TurnArrow);
+                Assert(!arrow.Yellow && (arrow.To - arrow.From) * side == -5);
+            }
+        });
+        Test("turn pockets follow actual ends and mirror arrows and separators for left-hand traffic", () =>
+        {
+            foreach (bool left in new[] { true, false })
+            foreach (bool start in new[] { true, false })
+            foreach (bool end in new[] { true, false })
+            {
+                var paint = LanePaint.Plan(100, 30, start, end, left).ToList();
+                int forward = left ? 1 : -1;
+                var arrows = paint.Where(p => p.Kind == PaintKind.TurnArrow).ToList();
+                Assert(arrows.Count == 2 + (start ? 1 : 0) + (end ? 1 : 0));
+                Assert(arrows.All(p => Math.Sign(p.To - p.From) * forward == p.Side));
+                if (start) Assert(arrows.Single(p => p.To < 30).Side == -forward);
+                if (end) Assert(arrows.Single(p => p.To > 70).Side == forward);
+                foreach (var line in paint.Where(p => p.Kind != PaintKind.TurnArrow))
+                {
+                    if (start && line.From < 30)
+                        Assert(line.Kind == PaintKind.Solid && line.To == 30 && line.Yellow == (line.Side == -forward));
+                    else if (end && line.To > 70)
+                        Assert(line.Kind == PaintKind.Solid && line.From == 70 && line.Yellow == (line.Side == forward));
+                    else Assert(line.Yellow);
+                }
+            }
+        });
+        Test("short pieces never overlap pockets or crop arrow pairs", () =>
+        {
+            Assert(!LanePaint.Plan(float.NaN, 30, false, false, false).Any());
+            for (int length = 1; length <= 75; length++)
+            {
+                var paint = LanePaint.Plan(length, 30, true, true, false).ToList();
+                Assert(paint.All(p => Math.Min(p.From, p.To) >= 0 && Math.Max(p.From, p.To) <= length));
+                Assert(paint.Count(p => p.Kind == PaintKind.TurnArrow) == (length < 14 ? 0 : length < 74 ? 2 : 4));
+            }
+        });
+        Test("a stopped crossing pair produces one recovery request after sustained mutual waiting", () =>
+        {
+            var waits = new CrossingWait<int>();
+            for (int i = 1; i < 300; i++)
+            {
+                waits.BeginStep();
+                Assert(waits.Record(12, 34, 56, 0, .05f) == (i == CrossingWait<int>.MinimumSteps));
+                Assert(!waits.Record(12, 34, 56, 0, 0));
+            }
+            waits.Clear();
+            waits.BeginStep();
+            Assert(!waits.Record(12, 34, 56, 0, 0));
+        });
+        Test("a busy pathfinder can retry a continuous wait without issuing a second successful request", () =>
+        {
+            var waits = new CrossingWait<int>();
+            for (int i = 0; i < CrossingWait<int>.MinimumSteps; i++)
+            {
+                waits.BeginStep();
+                waits.Record(1, 2, 3, 0, 0);
+            }
+            waits.Retry(1, 2, 3);
+            waits.BeginStep();
+            Assert(waits.Record(1, 2, 3, 0, 0));
+            waits.BeginStep();
+            Assert(!waits.Record(1, 2, 3, 0, 0));
+        });
+        Test("crossing waits cannot carry over between vehicles, routes, movement or missing steps", () =>
+        {
+            var waits = new CrossingWait<int>();
+            for (int i = 0; i < 240; i++)
+            {
+                waits.BeginStep();
+                Assert(!waits.Record(1, 2 + i % 2, 8, 0, 0));
+                Assert(!waits.Record(4, 5, 8 + i % 2, 0, 0));
+                Assert(!waits.Record(6, 7, 8, 0, i % 100 == 0 ? .2f : 0));
+                Assert(!waits.Record(8, 9, 10, float.NaN, 0));
+                Assert(!waits.Record(9, 9, 10, 0, 0));
+                if (i % 100 != 0) Assert(!waits.Record(10, 11, 12, 0, 0));
+            }
+        });
         Test("traffic observation separates parking and controller costs and drops stale windows", () =>
         {
             var window = new TrafficWindow();
@@ -236,7 +443,8 @@ internal static class Program
             window.MergeConnections = window.DeparturePlans = window.MergeRoutes = window.MergeExits = 1;
             window.MergeArrivals = window.PropertyArrivals = 1;
             window.MissingGraph = window.EntryFailed = window.CenterFailed = window.ExitFailed = 1;
-            window.InsideRequests = 1;
+            window.InsideRequests = window.CrossingReplans = 1;
+            Assert(window.ToString().Contains("crossingReplans=1"));
             Assert(window.ToString().Contains("insideRequests=1"));
             Assert(window.ToString().Contains("missingGraph=1 entryFailed=1 centerFailed=1 exitFailed=1"));
             window.YieldTicks = window.ThroughRejected = window.SpanRejected = 1;
@@ -259,7 +467,7 @@ internal static class Program
                 window.YieldTicks == 0 && window.ThroughRejected == 0 && window.SpanRejected == 0);
             Assert(window.MissingGraph == 0 && window.EntryFailed == 0 &&
                 window.CenterFailed == 0 && window.ExitFailed == 0);
-            Assert(window.InsideRequests == 0);
+            Assert(window.InsideRequests == 0 && window.CrossingReplans == 0);
             Assert(!window.Record(96 * second, 0, true));
         });
         Test("opposite curved corridor geometry is orientation independent", () =>

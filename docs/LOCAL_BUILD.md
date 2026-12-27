@@ -13,7 +13,7 @@ Use a disposable city and disable any subscribed copy of this development mod. N
 ```powershell
 git clone https://github.com/ryan-wo-3t/2-way-turn-lane.git
 Set-Location 2-way-turn-lane
-git switch codex/twtl-foundation
+git switch main
 dotnet --info
 dotnet build tests/Twtl.Core.Tests/Twtl.Core.Tests.csproj -c Release
 dotnet run --project tests/Twtl.Core.Tests -c Release --no-build

@@ -361,3 +361,29 @@ Build `CAF49E32ADAD981C` includes the entrance curve adjustment and registers th
 Pending checks include the vehicle palette name and icon, placement between grouped car lanes, a completed driveway turn and preservation after reloading a test copy. The previous test road was not used to validate this build.
 
 The first launch of `CAF49E32ADAD981C` failed during localization setup. Cities II creates the mod instance without running field initializers. Build `1574C56BB8331648` creates the name dictionary in `OnLoad` and checks it before removal. On relaunch, the 3 m section registered before Road Builder imported 60 road designs. The game reached the main menu with Traffic enabled. One older design still referenced the retired `TWTL Research Corridor CLOSED 3m` section. The new palette entry and behavior in a loaded city remain unverified.
+
+### Oakdale performance and opposing driveway turns
+
+With `1574C56BB8331648` at 1×, the 20:19:24 observation window recorded 71 shared road edges, 1,864 controller scans, 186 parking index builds and 59,148 processed inbound and outbound connections in 30 seconds. These are repeated operations, not individual trips. The timing of the full graph pass was unavailable. A separate ten-second frame sample measured about 21 FPS. On King Street, the Nanopolymer tanker had a 15 m center movement ahead and remained at zero speed in the ordinary lane under `conflictHold` for over 20 seconds. Its planned entry and the refinery tanker's exit were close together. The log did not identify the obstacle that triggered the opposite yield.
+
+The performance and recovery trial `F0B564DE53E30572` passed 65 offline tests and the installed toolchain build. A separate paint preview `0880AE338E59658C` passed 68 offline tests and the toolchain build. Paint appearance, actual rerouting and performance require separate live checks.
+
+In six consecutive 30-second windows ending at 20:58:32, the performance trial recorded 68 shared edges, 1,256–1,349 cars, 18–52 index builds and 3,038–3,414 controller scans per window. The previous comparison window had 71 edges. These runs used different city states and do not establish an FPS gain. A full refresh still cost roughly 65–70 ms. The selected delivery van stopped on a property entry with a proposed 11.8 m center step followed by a junction. Its route preview doubled back toward the junction and a second van overlapped it. The membership sample for the entry was unavailable.
+
+The combined build `AC93376687FEB913` passed 71 offline tests and the installed game postprocessor with zero warnings and errors. The installed binaries matched staging. Check the following on a disposable copy.
+
+1. Load an existing direct 3 m section. Add the new lane group to another road and verify the 3 m and 4 m choices, the one-metre width difference, placement, save and reload.
+2. Compare both road edges, dash spacing, arrow direction and zoom cutoff with surrounding markings. Check the paint log for the sample count and any missing shaders.
+3. In Traffic 0.2.14.2 open both ends of a shared road. Confirm one outgoing car handle, no incoming target and persistence of manual disconnects. Ensure a legal left exit can be restored. Repeat ordinary junction and driveway turns with Traffic disabled.
+4. Observe a fresh delivery vehicle near the intersection. Check for a complete driveway route, lane membership on the connector and separation from followers. Confirm it cannot make a hairpin back to the junction. Verify an unrelated through route and a short left-turn pocket independently.
+
+### King Street follow-up
+
+The running combined build registered both widths and the Traffic bridge. Its paint log sampled 25 meshes with a minimum LOD of 118. At a junction between the 4 m and 3 m variants, grey strips extended into the intersection on the wide side. The arrowheads faced away from one another and the shared section doubled the yellow lines. A selected semi stopped on the approach with a 15 m center movement and repeated `conflictHold` readings. The observation window reported no crossing replans.
+
+Staged trial `C9355344B3221E48` with core `F10308A9383CCA76` passed 79 offline tests and the installed postprocessor with zero warnings and errors. Live results are pending.
+
+1. Compare native 4 m asphalt and unchanged 3 m asphalt at the same junction. Check for grey seams, the white approach overlay, one yellow solid per side and inner dashes.
+2. Check the stock decal lookup log. Verify inward-facing pairs, mirrored driving sides, single approach arrows, zoom cutoff and restoration of adjacent markings after road edits.
+3. Compare left-turn paths and through paths before and after enabling the pocket. Preserve explicit Traffic overrides. Check a junction with several possible receiving roads.
+4. Observe opposing trucks at staggered driveways. Check the later entrance, crossing clearance, route recovery and delivery. A missed entrance must not produce a reversal in the center lane.

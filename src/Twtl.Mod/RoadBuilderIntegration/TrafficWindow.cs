@@ -9,6 +9,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
         internal static bool Enabled { get; set; }
         private long nextSample;
         private long controllerTicks, maxControllerTicks, parkingTicks, maxParkingTicks;
+        private long filterTicks, graphTicks, maxGraphTicks;
+        private int filtered, graphPasses, fullPasses, sharedEdges;
         internal int Scans { get; private set; }
         internal int Skipped { get; private set; }
         internal int Indexes { get; private set; }
@@ -19,7 +21,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
         internal int MergeConnections, DeparturePlans, MergeRoutes, MergeExits, YieldTicks;
         internal int MergeArrivals, PropertyArrivals;
         internal int MissingGraph, EntryFailed, CenterFailed, ExitFailed;
-        internal int InsideRequests;
+        internal int InsideRequests, CrossingReplans, MissedEntries;
         internal int ThroughRejected, SpanRejected;
 
         internal static double Milliseconds(long ticks) => ticks * 1000.0 / Stopwatch.Frequency;
@@ -35,9 +37,26 @@ namespace Twtl.Mod.RoadBuilderIntegration
             MergeConnections = DeparturePlans = MergeRoutes = MergeExits = YieldTicks = 0;
             MergeArrivals = PropertyArrivals = 0;
             MissingGraph = EntryFailed = CenterFailed = ExitFailed = 0;
-            InsideRequests = 0;
+            InsideRequests = CrossingReplans = MissedEntries = 0;
             ThroughRejected = SpanRejected = 0;
             controllerTicks = maxControllerTicks = parkingTicks = maxParkingTicks = 0;
+            filterTicks = graphTicks = maxGraphTicks = 0;
+            filtered = graphPasses = fullPasses = 0;
+        }
+
+        internal void RecordFilter(long ticks, bool rebuild)
+        {
+            filterTicks += ticks;
+            if (!rebuild) filtered++;
+        }
+
+        internal void RecordGraph(long ticks, bool full, int edges)
+        {
+            graphTicks += ticks;
+            maxGraphTicks = Math.Max(maxGraphTicks, ticks);
+            graphPasses++;
+            if (full) fullPasses++;
+            sharedEdges = edges;
         }
 
         internal void RecordParking(long ticks)
@@ -73,6 +92,9 @@ namespace Twtl.Mod.RoadBuilderIntegration
             $"mergeExits={MergeExits} mergeArrivals={MergeArrivals} propertyArrivals={PropertyArrivals} " +
             $"yieldTicks={YieldTicks} throughRejected={ThroughRejected} spanRejected={SpanRejected} " +
             $"missingGraph={MissingGraph} entryFailed={EntryFailed} centerFailed={CenterFailed} exitFailed={ExitFailed} " +
-            $"insideRequests={InsideRequests}";
+            $"insideRequests={InsideRequests} sharedEdges={sharedEdges} filtered={filtered} " +
+            $"filterMs={Milliseconds(filterTicks):F2} graphPasses={graphPasses} fullPasses={fullPasses} " +
+            $"graphMs={Milliseconds(graphTicks):F2} maxGraphMs={Milliseconds(maxGraphTicks):F2} " +
+            $"crossingReplans={CrossingReplans} missedEntryReplans={MissedEntries}";
     }
 }

@@ -55,6 +55,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
         private readonly Dictionary<Entity, List<Claim>> claims = new Dictionary<Entity, List<Claim>>();
         private readonly List<Entity> expired = new List<Entity>();
         private readonly Dictionary<Entity, Entity> pendingHandoffs = new Dictionary<Entity, Entity>();
+        private readonly HashSet<Entity> yieldingAtDriveway = new HashSet<Entity>();
+        private readonly CrossingWait<Entity> crossingWait = new CrossingWait<Entity>();
         private readonly List<Candidate> candidates = new List<Candidate>();
         private int sampleOffset;
         private long nextSelectedSample;
@@ -92,6 +94,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
             {
                 city = currentCity;
                 claims.Clear();
+                crossingWait.Clear();
+                closure.NativeTurns.Clear();
                 pendingHandoffs.Clear();
                 closure.Observations.Reset(System.Diagnostics.Stopwatch.GetTimestamp());
                 sampleOffset = 0;
@@ -102,6 +106,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
             if (idle)
             {
                 if (claims.Count != 0) claims.Clear();
+                crossingWait.Clear();
+                closure.NativeTurns.Clear();
                 if (pendingHandoffs.Count != 0) pendingHandoffs.Clear();
             }
             else
@@ -188,11 +194,13 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 !EntityManager.HasComponent<CarNavigation>(vehicle)) return;
             var current = EntityManager.GetComponentData<CarCurrentLane>(vehicle);
             var nav = EntityManager.GetBuffer<CarNavigationLane>(vehicle, true);
-            string action = IsCenter(current.m_Lane) ? "centerCap" : "none";
+            string action = yieldingAtDriveway.Contains(vehicle) ? "crossingYield" :
+                IsCenter(current.m_Lane) ? "centerCap" : "none";
             foreach (var candidate in candidates)
             {
                 if (candidate.Vehicle != vehicle) continue;
-                action = !candidate.HasTurnSpace ? "invalidHold" :
+                action = closure.NativeTurns.ContainsKey(vehicle) ? "nativeReplan" :
+                    !candidate.HasTurnSpace ? "invalidHold" :
                     claims.TryGetValue(candidate.Center, out var list) && HasClaim(list, vehicle)
                         ? "admitted" : "conflictHold";
                 break;
@@ -325,6 +333,9 @@ namespace Twtl.Mod.RoadBuilderIntegration
 
         private void UpdateTraffic()
         {
+            yieldingAtDriveway.Clear();
+            crossingWait.BeginStep();
+            if (closure.NativeTurns.Count > 0) ExpireNativeTurns();
             using (var vehicles = cars.ToEntityArray(Allocator.Temp))
             using (var occupiedVehicles = occupants.ToEntityArray(Allocator.Temp))
             {
@@ -446,6 +457,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         var next = EntityManager.GetBuffer<CarNavigationLane>(vehicle, true);
                         if (ShouldYieldAtExit(vehicle, current.m_Lane, next, out Entity inboundExit))
                         {
+                            if (inboundExit != Entity.Null) yieldingAtDriveway.Add(vehicle);
                             inCenter.m_MaxSpeed = inboundExit == Entity.Null ? 0f :
                                 ApproachLimit(vehicle, current, inboundExit, inCenter.m_MaxSpeed);
                             if (TrafficWindow.Enabled) closure.Observations.YieldTicks++;
@@ -464,6 +476,19 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         break;
                     }
                     if (center == Entity.Null) continue;
+                    if (centerIndex >= 0 && !IsOnEntry(current, center))
+                    {
+                        var span = navigation[centerIndex].m_CurvePosition;
+                        var previous = centerIndex == 0 ? current.m_Lane : navigation[centerIndex - 1].m_Lane;
+                        if (TransitCut.EntersFromJunction(span.x, span.y) &&
+                            EntityManager.HasComponent<NodeLane>(previous) &&
+                            EntityManager.HasComponent<Owner>(previous) &&
+                            EntityManager.HasComponent<Game.Net.Node>(EntityManager.GetComponentData<Owner>(previous).m_Owner))
+                        {
+                            RequestNewRoute(vehicle);
+                            continue;
+                        }
+                    }
                     if (centerIndex > 0 && RequestInside(vehicle, current, navigation, centerIndex, center))
                     {
                         navigation = EntityManager.GetBuffer<CarNavigationLane>(vehicle, true);
@@ -472,6 +497,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     if (!CanApproachCenter(current, navigation, centerIndex, center, out float remaining,
                         out Entity connector))
                     {
+                        if (float.IsPositiveInfinity(remaining))
+                            CheckMissedEntry(vehicle, current, navigation, centerIndex, connector);
                         // Lookahead can name the center while the car is
                         // still on a preceding road edge. Stopping it there
                         // traps the approach and every vehicle behind it.
@@ -513,17 +540,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         // route on a reversal without braking on the through lane.
                         bool occupyingEntry = current.m_Lane == connector;
                         if ((wrongWay || occupyingEntry || current.m_ChangeLane == connector) &&
-                            EntityManager.HasComponent<Game.Pathfind.PathOwner>(vehicle))
-                        {
-                            var owner = EntityManager.GetComponentData<Game.Pathfind.PathOwner>(vehicle);
-                            if ((owner.m_State & (Game.Pathfind.PathFlags.Pending |
-                                Game.Pathfind.PathFlags.Scheduled | Game.Pathfind.PathFlags.Obsolete)) == 0)
-                            {
-                                owner.m_State |= Game.Pathfind.PathFlags.Obsolete;
-                                EntityManager.SetComponentData(vehicle, owner);
-                                if (TrafficWindow.Enabled && wrongWay) closure.Observations.ReversePlans++;
-                            }
-                        }
+                            RequestNewRoute(vehicle) && TrafficWindow.Enabled && wrongWay)
+                            closure.Observations.ReversePlans++;
                         if (!occupyingEntry) continue;
                     }
                     if (hasTurnSpace)
@@ -562,6 +580,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
                             });
                             admitted = true;
                         }
+                        else if (!candidate.Committed && yieldingAtDriveway.Count != 0)
+                            CheckCrossingWait(candidate, laneClaims);
                     }
 
                     if (TrafficWindow.Enabled)
@@ -589,6 +609,83 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     EntityManager.SetComponentData(candidate.Vehicle, speed);
                 }
             }
+        }
+
+        private bool RequestNewRoute(Entity vehicle)
+        {
+            if (!EntityManager.HasComponent<Game.Pathfind.PathOwner>(vehicle)) return false;
+            var owner = EntityManager.GetComponentData<Game.Pathfind.PathOwner>(vehicle);
+            if ((owner.m_State & (Game.Pathfind.PathFlags.Pending | Game.Pathfind.PathFlags.Scheduled |
+                Game.Pathfind.PathFlags.Obsolete | Game.Pathfind.PathFlags.Append |
+                Game.Pathfind.PathFlags.Failed | Game.Pathfind.PathFlags.Updated)) != 0) return false;
+            owner.m_State |= Game.Pathfind.PathFlags.Obsolete;
+            EntityManager.SetComponentData(vehicle, owner);
+            return true;
+        }
+
+        private void ExpireNativeTurns()
+        {
+            expired.Clear();
+            foreach (var pair in closure.NativeTurns)
+            {
+                if (EntityManager.HasComponent<CarCurrentLane>(pair.Key) &&
+                    !EntityManager.HasComponent<Deleted>(pair.Key) &&
+                    EntityManager.HasComponent<Curve>(pair.Value.Destination))
+                {
+                    var lane = EntityManager.GetComponentData<CarCurrentLane>(pair.Key).m_Lane;
+                    if (closure.SameLane(lane, pair.Value.Source) ||
+                        closure.SameLane(lane, pair.Value.AttachedRoad)) continue;
+                }
+                expired.Add(pair.Key);
+            }
+            foreach (var vehicle in expired) closure.NativeTurns.Remove(vehicle);
+        }
+
+        // A trailer or another queued vehicle can be the first obstacle
+        // returned by the crossing check. Match the opposing movements, not
+        // the identity of that obstacle. Keep both speed constraints until
+        // navigation replaces the uncommitted approach.
+        private void CheckCrossingWait(Candidate car, List<Claim> laneClaims)
+        {
+            if (car.Remaining > 12f || closure.NativeTurns.ContainsKey(car.Vehicle) ||
+                !EntityManager.HasComponent<TurnLaneRoadsideEntry>(car.Connector)) return;
+            var turn = EntityManager.GetComponentData<TurnLaneRoadsideEntry>(car.Connector);
+            if (turn.Departing || turn.Center != car.Center || turn.AttachedRoad == Entity.Null ||
+                !EntityManager.HasComponent<Game.Net.CarLane>(turn.Destination) ||
+                EntityManager.HasComponent<Deleted>(turn.Destination)) return;
+            var current = EntityManager.GetComponentData<CarCurrentLane>(car.Vehicle);
+            if (current.m_ChangeLane != Entity.Null || !closure.SameLane(current.m_Lane, turn.Source)) return;
+            foreach (var claim in laneClaims)
+            {
+                if (!claim.Entered || car.Min > claim.Max || claim.Min > car.Max ||
+                    !yieldingAtDriveway.Contains(claim.Vehicle) ||
+                    !FacingEachOther(car.Vehicle, claim.Vehicle) ||
+                    !crossingWait.Record(car.Vehicle, claim.Vehicle, car.Connector,
+                        Speed(car.Vehicle), Speed(claim.Vehicle))) continue;
+                if (!RequestNewRoute(car.Vehicle))
+                {
+                    crossingWait.Retry(car.Vehicle, claim.Vehicle, car.Connector);
+                    return;
+                }
+                closure.NativeTurns.Add(car.Vehicle, turn);
+                if (TrafficWindow.Enabled) closure.Observations.CrossingReplans++;
+                return;
+            }
+
+            float Speed(Entity vehicle) => EntityManager.HasComponent<Game.Objects.Moving>(vehicle)
+                ? math.length(EntityManager.GetComponentData<Game.Objects.Moving>(vehicle).m_Velocity) : -1f;
+        }
+
+        private bool FacingEachOther(Entity approaching, Entity crossing)
+        {
+            if (!EntityManager.HasComponent<Game.Objects.Transform>(approaching) ||
+                !EntityManager.HasComponent<Game.Objects.Transform>(crossing)) return false;
+            var a = EntityManager.GetComponentData<Game.Objects.Transform>(approaching);
+            var b = EntityManager.GetComponentData<Game.Objects.Transform>(crossing);
+            var forward = math.forward(a.m_Rotation).xz;
+            var delta = b.m_Position.xz - a.m_Position.xz;
+            return DrivewayRoute.OpposingQueue(math.dot(forward, math.forward(b.m_Rotation).xz),
+                math.dot(forward, delta), math.length(delta));
         }
 
         private List<Claim> GetClaims(Entity center)
@@ -638,7 +735,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
             if (lane == Entity.Null || !EntityManager.Exists(lane) ||
                 !EntityManager.HasComponent<EdgeLane>(lane) ||
                 !EntityManager.HasComponent<Game.Net.CarLane>(lane)) return false;
-            return closure.IsDrivablePrototypeCenter(lane);
+            return closure.IsSharedCenter(lane);
         }
 
         private bool IsOnEntry(CarCurrentLane current, Entity center)
@@ -702,12 +799,13 @@ namespace Twtl.Mod.RoadBuilderIntegration
             }
             if (!EntityManager.HasComponent<LaneConnection>(connector)) return false;
             var connection = EntityManager.GetComponentData<LaneConnection>(connector);
-            bool departing = EntityManager.HasComponent<TurnLaneRoadsideEntry>(connector) &&
+            bool roadside = EntityManager.HasComponent<TurnLaneRoadsideEntry>(connector);
+            bool departing = roadside &&
                 EntityManager.GetComponentData<TurnLaneRoadsideEntry>(connector).Departing;
             Entity origin = departing ? EntityManager.GetComponentData<TurnLaneRoadsideEntry>(connector).Source :
                 connection.m_StartLane;
             if (!closure.SameLane(current.m_Lane, origin) ||
-                connection.m_EndLane != (departing ? Entity.Null : center)) return false;
+                connection.m_EndLane != (roadside ? Entity.Null : center)) return false;
             remaining = DrivewayRoute.DistanceToEntry(current.m_CurvePosition.x,
                 connection.m_StartPosition, length);
             return remaining <= options.UrgentExitDistance;

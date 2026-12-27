@@ -4,13 +4,15 @@ A Cities: Skylines II Road Builder add-on under active development. The goal is 
 
 ## Using the lane
 
-Enable Road Builder and Two-Way Turn Lane in the same playset. Open a standard asphalt road in Road Builder, search the vehicle lanes for **TWTL**, and drag **Two-Way Turn Lane (TWTL)** between the opposing car lanes. Use one shared 3 m lane. For example, try two backward car lanes, the shared lane, and two forward car lanes. Keep sidewalks, parking and bike lanes on the outside.
+Enable Road Builder and Two-Way Turn Lane in the same playset. Open a standard asphalt road in Road Builder, search the vehicle lanes for **TWTL**, and drag **Two-Way Turn Lane (TWTL)** between the opposing car lanes. Select **Lane Width** on the new lane to choose **3 m** (default) or **4 m**. Keep sidewalks, parking and bike lanes on the outside.
+
+Earlier designs reference the original 3 m section directly. To change one of those designs, make a copy and replace its center section with a new TWTL from the palette. Widening it adds a metre to the road.
 
 The controller checks the generated road, including Road Builder lane groups. Unequal numbers of car lanes on the two sides are allowed. A one-way road, a second shared lane or an intervening raised divider cannot provide the required approaches. The controller also checks each segment for usable turns. The mod no longer creates a complete test road. The internal section key is preserved for existing designs.
 
 ## Development status
 
-The previous five-lane trial recorded driveway arrivals, merges and junction turns. The selectable lane and its updated entrance curve still need live testing in a copy of a city. Center markings, tram crossings, left-hand traffic and reload behavior remain open.
+Use a test save. Earlier trials recorded driveway arrivals, merges and junction turns. The width selector, surface paint, vehicle occupancy and intersection restrictions need live verification. Optional support for Traffic 0.2.14.2 exposes an outgoing Lane Connector handle for the center. Turns from an intersection into the shared lane are prohibited. Tram crossings, left-hand traffic and reload behavior remain open.
 
 ## Build
 

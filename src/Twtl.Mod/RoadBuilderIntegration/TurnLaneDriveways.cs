@@ -1,4 +1,5 @@
 using Colossal.Mathematics;
+using System.Collections.Generic;
 using Game.Common;
 using Game.Net;
 using Game.Pathfind;
@@ -99,6 +100,36 @@ namespace Twtl.Mod.RoadBuilderIntegration
             return count > 1 ? best : Entity.Null;
         }
 
+        private readonly List<float> leftAccesses = new List<float>();
+        private readonly List<float> rightAccesses = new List<float>();
+
+        // Index once per rebuilt edge. Positions are measured on the shared
+        // curve so the next opposing driveway can be found on bends too.
+        private void IndexApproaches(Entity edge, Curve shared, List<Entity> sides)
+        {
+            leftAccesses.Clear();
+            rightAccesses.Clear();
+            foreach (var other in sides)
+            {
+                if (!EntityManager.HasComponent<Lane>(other) ||
+                    !EntityManager.HasComponent<Curve>(other) || EntityManager.HasComponent<Deleted>(other) ||
+                    EntityManager.GetComponentData<Lane>(other).m_EndNode.GetOwnerIndex() == edge.Index) continue;
+                var curve = EntityManager.GetComponentData<Curve>(other).m_Bezier;
+                float3 mouth = MathUtils.Position(curve, 1f);
+                if (MathUtils.Distance(shared.m_Bezier, mouth, out float t) > 40f) continue;
+                float3 nearest = MathUtils.Position(shared.m_Bezier, t);
+                float2 axis = math.normalizesafe(MathUtils.Tangent(shared.m_Bezier, t).xz);
+                float2 left = new float2(-axis.y, axis.x);
+                float side = math.dot(mouth.xz - nearest.xz, left);
+                float origin = math.dot(MathUtils.Position(curve, 0f).xz - nearest.xz, left);
+                if (math.abs(mouth.y - nearest.y) > 6f || side * origin >= 0 || math.abs(side) <= 2) continue;
+                float station = t * shared.m_Length + math.dot(mouth.xz - nearest.xz, axis);
+                (side > 0 ? leftAccesses : rightAccesses).Add(station);
+            }
+            leftAccesses.Sort();
+            rightAccesses.Sort();
+        }
+
         private bool EnsureDirectedDriveway(Entity center, Entity edge, Curve shared, Entity access)
         {
             if (!EntityManager.HasComponent<Lane>(access) || EntityManager.HasComponent<Deleted>(access) ||
@@ -138,6 +169,12 @@ namespace Twtl.Mod.RoadBuilderIntegration
             {
                 if (TrafficWindow.Enabled) Observations.TooShort++;
                 return false;
+            }
+            if (!departing)
+            {
+                var opposite = (direction > 0) == cityConfiguration.leftHandTraffic ? leftAccesses : rightAccesses;
+                enter = DrivewayRoute.LaterEntry(enter, leave, shared.m_Length,
+                    DrivewayRoute.PreviousAccess(opposite, projection, direction));
             }
             float3 a = MathUtils.Position(shared.m_Bezier, enter);
             float3 b = MathUtils.Position(shared.m_Bezier, leave);
@@ -204,7 +241,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 departing ? new PathNode(destinationPath.m_MiddleNode, roadT) : destinationPath.m_StartNode,
                 EntityManager.GetComponentData<PrefabRef>(center),
                 EntityManager.GetComponentData<Game.Net.CarLane>(destination).m_CarriagewayGroup);
-            EnsureRoadsideEntry(key, edge, origin, access, centerLane,
+            EnsureRoadsideEntry(key, edge, origin, access,
                 departing ? 1f : roadT, enter, approach, attached, departing, inside);
             EnsureRoadsideExit(key, edge, centerLane, leave, target, exitCurve, departing,
                 departing ? Entity.Null : property);
@@ -269,7 +306,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
             if (!EntityManager.HasComponent<Created>(end) && !EntityManager.HasComponent<Updated>(end) &&
                 !EntityManager.HasComponent<PathfindUpdated>(end))
                 EntityManager.AddComponent<PathfindUpdated>(end);
-            EnsureSubLane(edge, end);
+            EnsureSubLane(edge, end, key.Center);
             return end;
         }
 

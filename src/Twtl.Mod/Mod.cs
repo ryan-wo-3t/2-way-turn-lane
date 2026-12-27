@@ -72,7 +72,11 @@ namespace Twtl.Mod
         public void OnDispose()
         {
             if (turnLanePrefab != null) turnLanePrefab.Enabled = false;
-            if (turnLanePath != null) turnLanePath.Enabled = false;
+            if (turnLanePath != null)
+            {
+                turnLanePath.Enabled = false;
+                turnLanePath.ReleaseResources();
+            }
             if (trafficControl != null) trafficControl.Enabled = false;
             if (drivewayRouting != null) drivewayRouting.Enabled = false;
             if (names != null)

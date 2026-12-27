@@ -53,6 +53,22 @@ namespace Twtl.Core
         public static bool HeadsToJunction(bool atStart, float from, float to) =>
             from > 0 && from < 1 && (atStart ? to >= 0 && to < from : to <= 1 && to > from);
 
+        // A junction can only receive a turn from the center. A bidirectional
+        // connector would also admit the reverse movement into the pocket.
+        public static bool AllowsJunctionExit(bool fromCenter, bool intoCenter,
+            bool bidirectional, bool permittedTurn) =>
+            fromCenter && !intoCenter && !bidirectional && permittedTurn;
+
+        // Two turns may land in different lanes of the same receiving road.
+        // Never substitute a different branch of a multi-leg intersection.
+        public static bool SameTurnDestination(bool exact, int incoming, int original, int replacement) =>
+            original != incoming && (exact || (original > 0 && original == replacement));
+
+        // A route from an older save can survive the path graph refresh.
+        // Check the direction of the upcoming step before the car commits.
+        public static bool EntersFromJunction(float from, float to) =>
+            (from == 0f && to > 0f && to <= 1f) || (from == 1f && to >= 0f && to < 1f);
+
         public static Interval Plan(double laneLength, TwtlOptions options)
         {
             Numbers.Positive(laneLength, nameof(laneLength));

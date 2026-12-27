@@ -2,7 +2,7 @@
 
 ## Selectable lane (2026-12-26)
 
-The current build registers a single 3 m Road Builder section for ordinary asphalt roads. The palette, grouped lane variants, asymmetric layouts and save reload still need live checks. The prior Oakdale trial confirmed turns through the center on the five-lane test road. A brief steering correction prompted a change to the entrance curve. This change still needs visual confirmation.
+The current trial adds a Road Builder width group, paint, outgoing Traffic handles and private driveway entry endpoints. Existing direct 3 m sections retain their key. Verify both widths and save reload on a copy. The LOD cutoff is an approximation. Check for duplicate paint from other mods, clipping and missing shaders. The Traffic adapter targets version 0.2.14.2 and depends on its connector component layout. Earlier tests showed a delivery van attempting to reverse from a driveway entry toward a junction while another vehicle overlapped it. Prevention and vehicle visibility still need live confirmation.
 
 ## Earlier test history (2026-12-06)
 

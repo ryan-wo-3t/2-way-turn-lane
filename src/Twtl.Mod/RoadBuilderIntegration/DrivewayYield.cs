@@ -10,6 +10,30 @@ namespace Twtl.Mod.RoadBuilderIntegration
 {
     public partial class TurnLaneControlSystem
     {
+        private void CheckMissedEntry(Entity vehicle, CarCurrentLane current,
+            DynamicBuffer<CarNavigationLane> nav, int centerIndex, Entity connector)
+        {
+            if (centerIndex < 1 || connector == Entity.Null || current.m_ChangeLane != Entity.Null ||
+                closure.NativeTurns.ContainsKey(vehicle) ||
+                !EntityManager.HasComponent<TurnLaneRoadsideEntry>(connector) ||
+                !EntityManager.HasComponent<LaneConnection>(connector) ||
+                !EntityManager.HasComponent<Curve>(current.m_Lane) ||
+                !EntityManager.HasComponent<Game.Objects.Transform>(vehicle)) return;
+            var turn = EntityManager.GetComponentData<TurnLaneRoadsideEntry>(connector);
+            var link = EntityManager.GetComponentData<LaneConnection>(connector);
+            if (turn.Departing || turn.AttachedRoad == Entity.Null || turn.Center != nav[centerIndex].m_Lane ||
+                !closure.SameLane(current.m_Lane, turn.Source) ||
+                current.m_CurvePosition.x <= link.m_StartPosition ||
+                !MatchesDriveway(turn, connector, nav, centerIndex)) return;
+            var road = EntityManager.GetComponentData<Curve>(current.m_Lane);
+            var position = EntityManager.GetComponentData<Game.Objects.Transform>(vehicle).m_Position;
+            MathUtils.Distance(road.m_Bezier, position, out float station);
+            if (!DrivewayRoute.PassedEntry(current.m_CurvePosition.x, station, link.m_StartPosition, road.m_Length) ||
+                !RequestNewRoute(vehicle)) return;
+            closure.NativeTurns.Add(vehicle, turn);
+            if (TrafficWindow.Enabled) closure.Observations.MissedEntries++;
+        }
+
         // Use the same zero-length GroupTarget that native navigation uses
         // to request a particular lane in a group. Only the game initiates
         // the lateral movement and manages the lane change and its clearance.
@@ -185,8 +209,9 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 var positions = item.m_CurvePosition * length - station;
                 float speed = EntityManager.HasComponent<Game.Objects.Moving>(other)
                     ? math.length(EntityManager.GetComponentData<Game.Objects.Moving>(other).m_Velocity) : 0;
-                if (!DrivewayRoute.MergeGap(math.cmin(positions), math.cmax(positions), speed,
-                    (float)options.StandstillClearance, (float)options.ReactionSeconds)) return false;
+                if (DrivewayRoute.MergeGap(math.cmin(positions), math.cmax(positions), speed,
+                    (float)options.StandstillClearance, (float)options.ReactionSeconds)) continue;
+                return false;
             }
             return true;
         }

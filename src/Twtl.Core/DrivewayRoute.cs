@@ -1,9 +1,42 @@
 using System;
+using System.Collections.Generic;
 
 namespace Twtl.Core
 {
     public static class DrivewayRoute
     {
+        public static bool OpposingQueue(float headingDot, float ahead, float distance) =>
+            headingDot < -.6f && ahead >= -2f && distance > 0 && distance <= 30f;
+
+        // The navigation target leads the actual vehicle. Require both to
+        // be beyond the branch before treating a turn as missed.
+        public static bool PassedEntry(float target, float position, float entry, float length) =>
+            length > 0 && length < float.PositiveInfinity && entry > 0 && entry < 1 &&
+            target > entry && target <= 1 && position <= 1 && (position - entry) * length > 1.5f;
+
+        public static float PreviousAccess(List<float> stations, float destination, int direction)
+        {
+            int index = stations.BinarySearch(destination);
+            if (index >= 0) return 0;
+            index = ~index;
+            if (direction > 0) index--;
+            return index >= 0 && index < stations.Count
+                ? (destination - stations[index]) * direction : float.PositiveInfinity;
+        }
+
+        // On staggered opposing driveways the two drivers should pass each
+        // other before turning. Keep the exit fixed and delay the entry,
+        // preserving at least 6 m on the shared lane and the full taper.
+        public static float LaterEntry(float enter, float leave, float length, float separation)
+        {
+            if (!(length > 0 && length < float.PositiveInfinity && separation > 0 &&
+                enter >= 0 && enter <= 1 && leave >= 0 && leave <= 1)) return enter;
+            float run = Math.Abs(leave - enter) * length;
+            float available = Math.Max(6f, separation * .5f - 4f);
+            if (available >= run) return enter;
+            return leave - Math.Sign(leave - enter) * available / length;
+        }
+
         public static float PropertyJoin(bool departing) => departing ? .25f : .75f;
 
         // A generated property piece spans its own full [0,1] interval.

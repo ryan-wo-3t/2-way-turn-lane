@@ -40,6 +40,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
             long start = TrafficWindow.Enabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             routed.CompleteDependency();
             var owners = GetComponentTypeHandle<PathOwner>(true);
+            var entities = GetEntityTypeHandle();
             var paths = GetBufferTypeHandle<PathElement>(false);
             using (var chunks = routed.ToArchetypeChunkArray(Allocator.Temp))
             foreach (var chunk in chunks)
@@ -47,6 +48,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 if (!chunk.DidChange(ref owners, LastSystemVersion) &&
                     !chunk.DidChange(ref paths, LastSystemVersion)) continue;
                 var cursors = chunk.GetNativeArray(ref owners);
+                var vehicles = chunk.GetNativeArray(entities);
                 var buffers = chunk.GetBufferAccessor(ref paths);
                 for (int i = 0; i < chunk.Count; i++)
                 {
@@ -60,6 +62,11 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     {
                         if (!lanes.DrivewayEntries.TryGetValue(path[j].m_Target, out Entity entry) ||
                             entry == Entity.Null) continue;
+                        // Preserve the game's replacement turn for just this
+                        // vehicle and driveway until it leaves the approach.
+                        if (lanes.NativeTurns.Count != 0 &&
+                            lanes.NativeTurns.TryGetValue(vehicles[i], out var bypass) &&
+                            bypass.Destination == path[j].m_Target) continue;
                         if (TryRoute(path, owner.m_ElementIndex, j, entry)) break;
                     }
                 }
@@ -165,7 +172,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         leaving ? to.m_EndPosition : from.m_StartPosition, from.m_EndPosition,
                         to.m_StartPosition, length, options.UrgentExitDistance);
             if (!fits || (!leaving && from.m_StartLane != turn.Source) ||
-                from.m_EndLane != (leaving ? Entity.Null : turn.Center) ||
+                from.m_EndLane != Entity.Null ||
                 to.m_StartLane != (leaving ? Entity.Null : turn.Center))
             {
                 if (TrafficWindow.Enabled) lanes.Observations.SpanRejected++;
