@@ -10,6 +10,21 @@
 4. Observe that through, right-turn, roundabout, and overtaking traffic stays out. If two cars approach opposite ends, require a visible stop before overlapping occupancy and eventual progress. A queue, clipping, head-on contact, or an unplanned lateral entry fails the run.
 5. Exit without saving. Report exact observed turns, invalid movements, queues, and log errors. The December 1 run of the previous deployed build showed a planned center-approach left turn but no captured moving center occupancy or completed turn. The staged approach-order build still needs this run.
 
+## Shared-lane paint and junction queues
+
+Start with the camera already over the Fawn Street approach to Fairview Street. Compare the first unobstructed view with the same view after zooming out until lane markings disappear and returning. Each side of the shared section should have one solid yellow line and one dashed yellow line. At the pocket the white boundary should have no parallel yellow stripe on the travel-lane side. Check for a single turn arrow in the pocket and no duplicate or left-turn arrow in the adjacent lane. Compare the rendering with the delayed `[TWTL-PAINT]` review. A count of matched decals alone cannot establish that the originals left the screen.
+
+1. In Oakdale, inspect both ends of Orchard Street at the junction with Cypress. Check the stop lines, white pocket boundaries and yellow tapers at street level and from above. Pan away and return after other paint providers have finished. Confirm each approach with an exclusive center turn keeps its through and near-side directions. Check that manual Traffic turns retain their arrows.
+2. On Fawn Street at 1×, observe two vehicles using the same junction pocket while the first waits. Check the follower advances when there is room, brakes clear of the leader and follows it through the junction. Repeat at the opposite end and with a long truck. A route preview alone does not confirm admission.
+3. Check an opposing approach, a driveway movement, a full pocket and an unknown onward route. Overlapping movements must wait. Look for clipping, stalls, an entry from the wrong travel lane and stranded trailers. Exit without saving.
+
+## Replacing a marked road
+
+1. On a disposable city, place two adjoining six-lane Road Builder sections with shared centers of 4 m and 3 m. Wait for both sets of markings and turn connections to appear.
+2. At 1×, use the eyedropper on the 3 m design and replace the 4 m section. Wait for the road to rebuild. Reverse the change and repeat the cycle.
+3. Verify the new center width, lines and arrows on each pass. Pan away and return. Check for stale stripes, duplicate arrows, errors and a crash during or after replacement.
+4. When instrumenting the test, capture the original marking entities before replacement. After each rebuild confirm that the old entities have gone and that neither the lane nor the static object search tree still indexes them. Record UI and programmatic replacement tests separately.
+
 ## Automated core tests
 
 Run the three README commands. The executable harness has 37 named cases, including four reverse-cubic geometry regressions, a seeded 500-request invariant exercise and 40 combinations of lane counts/handedness. It checks touching boundaries, invalid numbers/settings, ordinary-lane classification, obstructions, paint/trams, unknown/failed runtime evidence, turn intent, LHT/property exits, planned distance, valid-turn recovery, conflict separation, body/braking padding, deterministic ordering, duplicate requests, expiry, route cancellation, occupied safety holds, deletion/reset, stale revisions, transition overlap and predicted acceleration/deceleration/stable gaps.

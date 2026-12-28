@@ -13,6 +13,22 @@ namespace Twtl.Core
         public readonly int Side;
         public readonly bool Yellow;
 
+        // Only replace longitudinal dividers at a shared lane boundary.
+        // Stop bars, outer edge lines and paint on adjoining roads stay put.
+        public static bool IsDivider(float width, float distance, float along, float alignment) =>
+            (width == 3 || width == 4) && along > 0 && along < 1 &&
+            Math.Abs(distance - width * .5f) <= .55f && Math.Abs(alignment) >= .96f;
+
+        public static bool IsThroughArrow(bool leftHand, bool startExclusive, bool endExclusive,
+            float width, float alignment, float offset, float station, float length, float approach)
+        {
+            bool start = alignment < 0;
+            float distance = start ? station : length - station;
+            return Math.Abs(alignment) >= .9f && (start ? startExclusive : endExclusive) &&
+                distance >= 0 && distance <= approach &&
+                offset * (leftHand == start ? 1 : -1) > width * .5f;
+        }
+
         public float LineOffset(float width)
         {
             if (Kind == PaintKind.TurnArrow) throw new InvalidOperationException("Arrows have no boundary offset.");

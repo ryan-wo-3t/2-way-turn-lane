@@ -314,6 +314,55 @@ internal static class Program
             Assert(TransitCut.JunctionEnd(.5f, 1, true) == -1);
             Assert(TransitCut.JunctionEnd(0, .5f, false) == -1);
         });
+        Test("a tanker can approach a van queued at either end of the center", () =>
+        {
+            foreach (bool start in new[] { false, true })
+            {
+                float merge = start ? 18 : 82;
+                float gap = PocketQueue.Gap(start, merge, start ? 7 : 93);
+                Assert(gap == 11);
+                float entering = PocketQueue.SpeedLimit(true, gap, 12, 12, 5, 5, 2, 4, 8.33f);
+                float merging = PocketQueue.SpeedLimit(true, gap, 12, 0, 5, 5, 2, 4, 8.33f);
+                Assert(entering > merging && entering <= 8.33f && merging > 0);
+                Assert(PocketQueue.SpeedLimit(true, gap, 12, 0, 5, 5, 2, 4, 1) == 1);
+                Assert(PocketQueue.SpeedLimit(false, gap, 12, 12, 5, 5, 2, 4, 8.33f) == 0);
+            }
+        });
+        Test("pocket following stops for a blocked merge or insufficient vehicle storage", () =>
+        {
+            foreach (float gap in new[] { -2f, 0, 7, float.NaN, float.PositiveInfinity })
+                Assert(PocketQueue.SpeedLimit(true, gap, 12, 12, 5, 5, 2, 4, 8) == 0);
+            Assert(PocketQueue.SpeedLimit(true, 11, 12, 12, 5, 17, 2, 4, 8) == 0);
+            Assert(PocketQueue.SpeedLimit(true, 11, 12, 12, 5, 16, 2, 4, 8) > 0);
+            Assert(PocketQueue.SpeedLimit(true, 11, 12, 12, 5, 5, 2, 0, 8) == 0);
+        });
+        Test("only parallel dividers flanking the shared lane qualify", () =>
+        {
+            foreach (float width in new[] { 3f, 4f })
+            {
+                float side = width / 2;
+                Assert(LanePaint.IsDivider(width, side + .34f, .25f, -1));
+                Assert(LanePaint.IsDivider(width, side, .75f, .98f));
+                Assert(!LanePaint.IsDivider(width, side, 1, 1));
+                Assert(!LanePaint.IsDivider(width, side, .5f, 0));
+                Assert(!LanePaint.IsDivider(width, side + 3, .5f, 1));
+            }
+        });
+        Test("through arrows change only on the verified side and end of a pocket", () =>
+        {
+            foreach (bool left in new[] { false, true })
+            foreach (bool start in new[] { false, true })
+            {
+                float dir = start ? -1 : 1;
+                float side = left ? -3 * dir : 3 * dir;
+                float at = start ? 8 : 92;
+                Assert(LanePaint.IsThroughArrow(left, start, !start, 3, dir, side, at, 100, 30));
+                Assert(!LanePaint.IsThroughArrow(left, !start, start, 3, dir, side, at, 100, 30));
+                Assert(!LanePaint.IsThroughArrow(left, true, true, 3, dir, -side, at, 100, 30));
+                Assert(!LanePaint.IsThroughArrow(left, true, true, 4, dir, 0, at, 100, 30));
+                Assert(!LanePaint.IsThroughArrow(left, true, true, 4, dir, side, 50, 100, 30));
+            }
+        });
         Test("paint follows both road widths with the dashes on the inside", () =>
         {
             var marks = LanePaint.Plan(120, 30, true, true, false);

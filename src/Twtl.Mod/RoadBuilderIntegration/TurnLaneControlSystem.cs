@@ -15,7 +15,7 @@ using Unity.Mathematics;
 namespace Twtl.Mod.RoadBuilderIntegration
 {
     /// <summary>
-    /// Admission for disjoint turn movements on one physical shared lane.
+    /// Admission for turn movements on one physical shared lane.
     /// Runs after native route selection and before car movement. This uses the
     /// game's own speed command, so denied cars brake through normal movement.
     /// Only an explicit short left-turn exit can receive an admission.
@@ -23,7 +23,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
     public partial class TurnLaneControlSystem : GameSystemBase
     {
         // At the capped 30 km/h, this includes a car body, a braking envelope
-        // and position uncertainty. Short pockets still serialize naturally.
+        // and position uncertainty. Following in a junction pocket is checked
+        // separately against the actual space behind its occupants.
         private const float ProtectionMeters = 35f;
 
         private sealed class Claim
@@ -44,6 +45,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
             public float Remaining;
             public bool Committed;
             public bool HasTurnSpace;
+            public bool JunctionTurn;
         }
 
         private EntityQuery cars;
@@ -526,7 +528,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
 
                     if (OutsideApproach(vehicle, current, center, connector, remaining)) continue;
                     bool hasTurnSpace = TryGetTurnSpace(navigation, centerIndex,
-                        center, out float min, out float max);
+                        center, out float min, out float max, out bool junctionTurn);
                     if (hasTurnSpace && EntityManager.HasComponent<TurnLaneRoadsideEntry>(connector))
                     {
                         var driveway = EntityManager.GetComponentData<TurnLaneRoadsideEntry>(connector);
@@ -583,7 +585,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         Max = max,
                         Remaining = remaining,
                         Committed = IsOnEntry(current, center),
-                        HasTurnSpace = hasTurnSpace
+                        HasTurnSpace = hasTurnSpace,
+                        JunctionTurn = junctionTurn
                     });
                 }
 
@@ -591,10 +594,11 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 foreach (Candidate candidate in candidates)
                 {
                     bool admitted = false;
+                    float limit = (float)options.SpeedLimit;
                     if (candidate.HasTurnSpace)
                     {
                         List<Claim> laneClaims = GetClaims(candidate.Center);
-                        if (!Conflicts(laneClaims, candidate.Min, candidate.Max))
+                        if (CanAdmit(laneClaims, candidate, ref limit))
                         {
                             laneClaims.Add(new Claim
                             {
@@ -617,7 +621,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     // The native move system applies acceleration and braking
                     // limits to this command. Never force a teleport or lane swap.
                     if (admitted)
-                        speed.m_MaxSpeed = Math.Min(speed.m_MaxSpeed, (float)options.SpeedLimit);
+                        speed.m_MaxSpeed = Math.Min(speed.m_MaxSpeed, limit);
                     else if (candidate.HasTurnSpace && !candidate.Committed &&
                         EntityManager.HasComponent<TurnLaneRoadsideEntry>(candidate.Connector) &&
                         !EntityManager.GetComponentData<TurnLaneRoadsideEntry>(candidate.Connector).Departing)
@@ -722,11 +726,19 @@ namespace Twtl.Mod.RoadBuilderIntegration
             return false;
         }
 
-        private static bool Conflicts(List<Claim> laneClaims, float min, float max)
+        private bool CanAdmit(List<Claim> laneClaims, Candidate candidate, ref float limit)
         {
             foreach (Claim claim in laneClaims)
-                if (min <= claim.Max && claim.Min <= max) return true;
-            return false;
+            {
+                if (candidate.Min > claim.Max || claim.Min > candidate.Max) continue;
+                // Only one vehicle can acquire the entry at a time. Once on
+                // the center, a leader can be followed to the same junction.
+                if (!claim.Entered || !candidate.JunctionTurn ||
+                    !EntityManager.HasComponent<TurnLaneEntry>(candidate.Connector)) return false;
+                limit = FollowingLimit(candidate, claim.Vehicle, limit);
+                if (!(limit > 0)) return false;
+            }
+            return true;
         }
 
         private static int CompareCandidates(Candidate left, Candidate right)
@@ -833,7 +845,12 @@ namespace Twtl.Mod.RoadBuilderIntegration
 
         private bool TryGetTurnSpace(DynamicBuffer<CarNavigationLane> navigation,
             int centerIndex, Entity center, out float min, out float max)
+            => TryGetTurnSpace(navigation, centerIndex, center, out min, out max, out _);
+
+        private bool TryGetTurnSpace(DynamicBuffer<CarNavigationLane> navigation,
+            int centerIndex, Entity center, out float min, out float max, out bool junctionTurn)
         {
+            junctionTurn = false;
             min = max = 0f;
             if (centerIndex < 0 || !EntityManager.HasComponent<Curve>(center)) return false;
             float length = EntityManager.GetComponentData<Curve>(center).m_Length;
@@ -881,6 +898,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                             i + 1 < navigation.Length &&
                             !IsCenter(navigation[i + 1].m_Lane);
                         if (valid) { min = start * length; max = end * length; }
+                        junctionTurn = valid;
                         return valid;
                     }
                     if (!EntityManager.HasComponent<ConnectionLane>(step.m_Lane) ||

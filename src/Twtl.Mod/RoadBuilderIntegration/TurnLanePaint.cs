@@ -5,7 +5,6 @@ using Game.Common;
 using Game.Net;
 using Game.Pathfind;
 using Game.Prefabs;
-using Game.Rendering;
 using Twtl.Core;
 using Unity.Collections;
 using Unity.Entities;
@@ -23,14 +22,13 @@ namespace Twtl.Mod.RoadBuilderIntegration
             internal float Width;
             internal bool Start, End, LeftHand;
             internal bool StartExclusive, EndExclusive;
-            internal readonly List<ApproachArrow> Arrows = new List<ApproachArrow>();
-            internal readonly Dictionary<Entity, BoundsMask> Dividers = new Dictionary<Entity, BoundsMask>();
+            internal readonly Dictionary<Entity, OriginalDecal> Replacements = new Dictionary<Entity, OriginalDecal>();
             internal readonly List<Entity> Marks = new List<Entity>();
         }
 
         private readonly Dictionary<Entity, PaintedLane> paint = new Dictionary<Entity, PaintedLane>();
-        private readonly List<Entity> oldPaint = new List<Entity>();
         private readonly Dictionary<string, Entity> markingPrefabs = new Dictionary<string, Entity>();
+        private readonly HashSet<Entity> yellowDividers = new HashSet<Entity>();
         private const string YellowLine = "NA Car Center Line - Single Lane";
         private const string WhiteLine = "NA Highway Edge Line";
         private bool paintFailed;
@@ -40,29 +38,36 @@ namespace Twtl.Mod.RoadBuilderIntegration
             foreach (var lane in paint.Values) RemovePaint(lane);
             paint.Clear();
             pendingArrows.Clear();
+            changedPaintEdges.Clear();
+            paintReviewDelay = 0;
+            yellowDividers.Clear();
             markingPrefabs.Clear();
         }
 
         private void RemovePaint(PaintedLane item)
         {
-            RestoreArrows(item);
+            foreach (var pair in item.Replacements) RestoreOriginal(pair.Key, pair.Value);
+            item.Replacements.Clear();
             foreach (Entity mark in item.Marks)
                 if (EntityManager.HasComponent<TurnLaneMarking>(mark) && !EntityManager.HasComponent<Deleted>(mark))
                     EntityManager.AddComponent<Deleted>(mark);
             item.Marks.Clear();
         }
 
+        internal void RetirePaint(Entity lane)
+        {
+            if (!paint.TryGetValue(lane, out var item)) return;
+            RemovePaint(item);
+            paint.Remove(lane);
+        }
+
         private void RefreshPaint()
         {
             if (paintFailed) return;
-            oldPaint.Clear();
+            // A lane may lose its shared role without being destroyed.
+            // Queue those removals with the replacements for Modification5.
             foreach (var lane in paint.Keys)
-                if (!centerLanes.Contains(lane)) oldPaint.Add(lane);
-            foreach (var lane in oldPaint)
-            {
-                RemovePaint(paint[lane]);
-                paint.Remove(lane);
-            }
+                if (!centerLanes.Contains(lane)) pendingArrows.Add(lane);
             foreach (var lane in touchedCenters) pendingArrows.Add(lane);
             if (pendingArrows.Count != 0) World.GetExistingSystemManaged<TurnArrowSystem>().Schedule(this);
         }
@@ -81,6 +86,10 @@ namespace Twtl.Mod.RoadBuilderIntegration
             foreach (var entity in entities)
             {
                 string name = prefabs.GetPrefabName(entity);
+                if (name == YellowLine || name == "NA Car Center Line - Multi Lane" ||
+                    name == "NA Highway Center Line" || name == "MGR Yellow Paint EU Car Center Line - Multi Lane" ||
+                    name == "MGR Yellow Paint EU Highway Center Line")
+                    yellowDividers.Add(entity);
                 if (name == YellowLine || name == WhiteLine || name.StartsWith("NA RoadArrow ", StringComparison.Ordinal))
                     markingPrefabs[name] = entity;
             }
@@ -182,11 +191,12 @@ namespace Twtl.Mod.RoadBuilderIntegration
             });
         }
 
-        private void AddArrow(PaintedLane item, Game.Objects.Transform pose, string name)
+        private Entity AddArrow(PaintedLane item, Game.Objects.Transform pose, string name)
         {
             Entity prefab = markingPrefabs["NA RoadArrow " + name];
             var entity = CreateMark(item, prefab, EntityManager.GetComponentData<ObjectData>(prefab).m_Archetype);
             EntityManager.SetComponentData(entity, pose);
+            return entity;
         }
 
         private Entity CreateMark(PaintedLane item, Entity prefab, EntityArchetype archetype)
