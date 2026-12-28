@@ -74,30 +74,30 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 EntityManager.GetComponentData<Lane>(second).m_StartNode);
         }
 
-        // The lane selector and the entry curve must agree on the same
-        // physical approach. The path graph still uses the whole group.
-        private Entity InsideApproach(Entity edge, Entity road, Curve shared, float roadT)
+        // Both ends of a driveway maneuver need a physical lane even though
+        // the path graph connects to the whole carriageway group.
+        private Entity InsideStreetLane(Entity edge, Entity road, Curve shared, float roadT)
         {
             if (!EntityManager.HasComponent<MasterLane>(road) ||
                 !EntityManager.HasBuffer<Game.Net.SubLane>(edge)) return Entity.Null;
             Entity best = Entity.Null;
-            int count = 0;
             float nearest = float.PositiveInfinity;
             foreach (var item in EntityManager.GetBuffer<Game.Net.SubLane>(edge, true))
             {
                 Entity lane = item.m_SubLane;
                 if (!EntityManager.HasComponent<SlaveLane>(lane) || !SameLane(lane, road) ||
                     !StreetLane(lane)) continue;
+                if ((EntityManager.GetComponentData<Game.Net.CarLane>(lane).m_Flags &
+                    CarLaneFlags.PublicOnly) != 0) continue;
                 var curve = EntityManager.GetComponentData<Curve>(lane).m_Bezier;
                 float distance = MathUtils.Distance(shared.m_Bezier,
                     MathUtils.Position(curve, roadT), out _);
                 if (!math.isfinite(distance)) continue;
-                count++;
                 if (distance >= nearest) continue;
                 nearest = distance;
                 best = lane;
             }
-            return count > 1 ? best : Entity.Null;
+            return best;
         }
 
         private readonly List<float> leftAccesses = new List<float>();
@@ -213,10 +213,10 @@ namespace Twtl.Mod.RoadBuilderIntegration
             float3 join = MathUtils.Position(curve, sideT);
             if (math.dot(left, join.xz - nearest.xz) * (cityConfiguration.leftHandTraffic ? -1 : 1) < .5f)
                 return RejectDrivewayGeometry();
-            Entity inside = departing ? Entity.Null : InsideApproach(edge, ordinary, shared, roadT);
-            // Native navigation ends the selected lane at the group's roadT.
-            // Sample that exact parameter on the physical lane so the car
-            // doesn't steer back toward the group center before turning.
+            Entity inside = InsideStreetLane(edge, ordinary, shared, roadT);
+            if (inside == Entity.Null && EntityManager.HasComponent<MasterLane>(ordinary))
+                return RejectDrivewayGeometry();
+            // Sample the same parameter navigation uses for the handoff.
             var physical = inside == Entity.Null ? street : EntityManager.GetComponentData<Curve>(inside);
             float3 point = MathUtils.Position(physical.m_Bezier, roadT);
             float3 tangent = math.normalizesafe(MathUtils.Tangent(physical.m_Bezier, roadT));
@@ -242,9 +242,9 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 EntityManager.GetComponentData<PrefabRef>(center),
                 EntityManager.GetComponentData<Game.Net.CarLane>(destination).m_CarriagewayGroup);
             EnsureRoadsideEntry(key, edge, origin, access,
-                departing ? 1f : roadT, enter, approach, attached, departing, inside);
+                departing ? 1f : roadT, enter, approach, attached, departing, departing ? Entity.Null : inside);
             EnsureRoadsideExit(key, edge, centerLane, leave, target, exitCurve, departing,
-                departing ? Entity.Null : property);
+                departing ? Entity.Null : property, departing ? inside : Entity.Null);
             wantedRoadside.Add(key);
             drivewaySpans.Add(new Interval(math.min(enter, leave) * shared.m_Length,
                 math.max(enter, leave) * shared.m_Length));

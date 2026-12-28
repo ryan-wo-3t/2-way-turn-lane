@@ -19,7 +19,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
         internal int DirectPlans, OtherApproach, Unverified, Diverted, InvalidEntry, ReversePlans;
         internal long RoutingTicks;
         internal int MergeConnections, DeparturePlans, MergeRoutes, MergeExits, YieldTicks;
-        internal int MergeArrivals, PropertyArrivals;
+        internal int MergeArrivals, InsideMerges, OutsideMerges, PropertyArrivals;
         internal int MissingGraph, EntryFailed, CenterFailed, ExitFailed;
         internal int InsideRequests, CrossingReplans, MissedEntries;
         internal int ThroughRejected, SpanRejected;
@@ -36,7 +36,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
             DirectPlans = OtherApproach = Unverified = Diverted = InvalidEntry = ReversePlans = 0;
             RoutingTicks = 0;
             MergeConnections = DeparturePlans = MergeRoutes = MergeExits = YieldTicks = 0;
-            MergeArrivals = PropertyArrivals = 0;
+            MergeArrivals = InsideMerges = OutsideMerges = PropertyArrivals = 0;
             MissingGraph = EntryFailed = CenterFailed = ExitFailed = 0;
             InsideRequests = CrossingReplans = MissedEntries = 0;
             ThroughRejected = SpanRejected = 0;
@@ -94,6 +94,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
             $"invalidEntryTicks={InvalidEntry} reverseReplans={ReversePlans} routingMs={Milliseconds(RoutingTicks):F2} " +
             $"mergeConnections={MergeConnections} departureChecks={DeparturePlans} mergeRoutes={MergeRoutes} " +
             $"mergeExits={MergeExits} mergeArrivals={MergeArrivals} propertyArrivals={PropertyArrivals} " +
+            $"insideMerges={InsideMerges} outsideMerges={OutsideMerges} " +
             $"yieldTicks={YieldTicks} throughRejected={ThroughRejected} spanRejected={SpanRejected} " +
             $"missingGraph={MissingGraph} entryFailed={EntryFailed} centerFailed={CenterFailed} exitFailed={ExitFailed} " +
             $"insideRequests={InsideRequests} sharedEdges={sharedEdges} filtered={filtered} " +

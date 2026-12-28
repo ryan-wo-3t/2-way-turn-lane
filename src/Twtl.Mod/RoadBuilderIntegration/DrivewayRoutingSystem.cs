@@ -131,6 +131,20 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     return false;
                 }
             }
+            // A group target lets native navigation reserve any sibling before
+            // the car reaches the center. Bind only the first receiving step
+            // to the physical endpoint of our merge curve.
+            if (leaving && EntityManager.HasComponent<MasterLane>(road))
+            {
+                if (!lanes.SameLane(movement.InsideLane, road) ||
+                    !EntityManager.HasComponent<SlaveLane>(movement.InsideLane) ||
+                    !OpenRoad(movement.InsideLane, to.m_EndPosition, end.m_TargetDelta.y))
+                {
+                    if (TrafficWindow.Enabled) lanes.Observations.BlockedRejected++;
+                    return false;
+                }
+                end.m_Target = movement.InsideLane;
+            }
             if (!OpenRoad(turn.Source) || !OpenRoad(entry) || !OpenRoad(exit) ||
                 !lanes.ContainsCenter(turn.Center) ||
                 !OpenRoad(turn.Center, from.m_EndPosition, to.m_StartPosition))

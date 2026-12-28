@@ -136,6 +136,15 @@ internal static class Program
             Assert(!DrivewayRoute.TrySpan(92, 30, 0, false, 30, out _, out _));
             Assert(!DrivewayRoute.TrySpan(92, float.NaN, -1, true, 30, out _, out _));
         });
+        Test("outside approaches must complete the lane change or pass the entry", () =>
+        {
+            Assert(!DrivewayRoute.MissedInsideLane(16, 15, false));
+            Assert(DrivewayRoute.MissedInsideLane(8, 15, false));
+            Assert(!DrivewayRoute.MissedInsideLane(8, 15, true));
+            Assert(DrivewayRoute.MissedInsideLane(3, 15, true));
+            Assert(DrivewayRoute.MissedInsideLane(0, 0, true));
+            Assert(DrivewayRoute.MissedInsideLane(float.NaN, 15, false));
+        });
         Test("inside lane requests need advance notice and room in the native queue", () =>
         {
             Assert(DrivewayRoute.CanRequestInside(11, .1f, .6f, 92, false, false));
@@ -173,6 +182,26 @@ internal static class Program
             Assert(DrivewayRoute.YieldSpeed(8, 15, 3, 2, 1) < DrivewayRoute.YieldSpeed(8, 15, 3, 2, 5));
             Assert(DrivewayRoute.YieldSpeed(8, 15, 3, 2, 0) == 0);
             Assert(DrivewayRoute.YieldSpeed(8, float.NaN, 3, 2, 5) == 0);
+        });
+        Test("merge start only applies to the matching forward street step", () =>
+        {
+            Assert(DrivewayRoute.MatchesMergeStart(.3f, .3f, 1, true, 255, 0));
+            Assert(DrivewayRoute.MatchesMergeStart(.3f, .301f, .6f, true, 180, 205));
+            Assert(!DrivewayRoute.MatchesMergeStart(.3f, .4f, 1, true, 255, 0));
+            Assert(!DrivewayRoute.MatchesMergeStart(.3f, .3f, .2f, true, 255, 0));
+            Assert(!DrivewayRoute.MatchesMergeStart(.3f, .3f, .3f, true, 255, 0));
+            Assert(!DrivewayRoute.MatchesMergeStart(float.NaN, .3f, 1, true, 255, 0));
+        });
+        Test("merge rejects a sibling even with the same join and no blockage", () =>
+        {
+            Assert(!DrivewayRoute.MatchesMergeStart(.3f, .3f, 1, false, 255, 0));
+            Assert(!DrivewayRoute.MatchesMergeStart(.3f, .301f, .6f, false, 180, 205));
+        });
+        Test("merge avoids blocked receiving lane spans", () =>
+        {
+            Assert(!DrivewayRoute.MatchesMergeStart(.3f, .3f, 1, true, 65, 85));
+            Assert(!DrivewayRoute.MatchesMergeStart(.3f, .3f, 1, true, 160, 180));
+            Assert(DrivewayRoute.MatchesMergeStart(.3f, .3f, 1, true, 0, 60));
         });
         Test("merge yields to overlapping bodies and fast approaching traffic until a gap opens", () =>
         {
@@ -296,21 +325,22 @@ internal static class Program
                 Throws<ArgumentOutOfRangeException>(() => line.LineOffset(0));
             }
         });
-        Test("stock dividers get only inner dashes and a white approach overlay", () =>
+        Test("a turn pocket opens beside the hatched taper and mirrors at both ends", () =>
         {
             foreach (bool left in new[] { false, true })
             foreach (float width in new[] { 3f, 4f })
             {
-                var paint = LanePaint.Plan(120, 30, true, true, left, nativeDivider: true).ToList();
-                var solids = paint.Where(p => p.Kind == PaintKind.Solid).ToList();
-                Assert(solids.Count == 2 && solids.All(p => !p.Yellow));
-                Assert(solids.Single(p => p.From == 0).Side == (left ? 1 : -1));
-                Assert(solids.Single(p => p.To == 120).Side == (left ? -1 : 1));
-                var dashes = paint.Where(p => p.Kind == PaintKind.Dash).ToList();
-                Assert(dashes.Count == 14 && dashes.All(p => p.Yellow && p.From >= 30 && p.To <= 90));
-                float divider = width == 3 ? 1.84f : 2.34f;
-                Assert(solids.All(p => Math.Abs(p.LineOffset(width, true) - p.Side * divider) < .001f));
-                Assert(dashes.All(p => Math.Abs(p.LineOffset(width, true) - p.Side * (divider - .40f)) < .001f));
+                var lines = LanePaint.Plan(120, 30, true, true, left)
+                    .Where(p => p.Kind == PaintKind.Solid && !p.Yellow).OrderBy(p => p.From).ToList();
+                Assert(lines.Count == 2 && lines[0].Side == (left ? 1 : -1));
+                Assert(lines[1].Side == -lines[0].Side);
+                foreach (var line in lines)
+                {
+                    Assert(line.StorageLength == 18);
+                    Assert(Math.Abs(line.TaperOffset(width, 0) + line.Side * (width / 2 - .36f)) < .001f);
+                    Assert(Math.Abs(line.TaperOffset(width, 1) - line.LineOffset(width)) < .001f);
+                    Assert(line.Side * line.TaperOffset(width, .25f) < line.Side * line.TaperOffset(width, .75f));
+                }
             }
         });
         Test("each pair faces inward across a two metre gap and mirrors with traffic", () =>
@@ -318,7 +348,7 @@ internal static class Program
             foreach (bool left in new[] { false, true })
             foreach (int length in new[] { 14, 65, 101, 260 })
             {
-                var arrows = LanePaint.Plan(length, 30, false, false, left, true)
+                var arrows = LanePaint.Plan(length, 30, false, false, left)
                     .Where(p => p.Kind == PaintKind.TurnArrow).ToList();
                 Assert(arrows.Count == 2 * Math.Ceiling(length / 100d));
                 for (int i = 0; i < arrows.Count; i += 2)

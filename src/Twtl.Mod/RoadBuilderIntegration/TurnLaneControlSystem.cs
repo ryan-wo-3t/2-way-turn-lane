@@ -328,7 +328,14 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     if (closure.SameLane(lane, target))
                     {
                         if (movement.Departing)
+                        {
                             closure.Observations.MergeArrivals++;
+                            if (movement.InsideLane != Entity.Null)
+                            {
+                                if (lane == movement.InsideLane) closure.Observations.InsideMerges++;
+                                else closure.Observations.OutsideMerges++;
+                            }
+                        }
                         else closure.Observations.PropertyArrivals++;
                     }
                 }
@@ -460,7 +467,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         var inCenter = EntityManager.GetComponentData<CarNavigation>(vehicle);
                         inCenter.m_MaxSpeed = Math.Min(inCenter.m_MaxSpeed,
                             (float)options.SpeedLimit);
-                        var next = EntityManager.GetBuffer<CarNavigationLane>(vehicle, true);
+                        var next = EntityManager.GetBuffer<CarNavigationLane>(vehicle);
                         if (ShouldYieldAtExit(vehicle, current.m_Lane, next, out Entity inboundExit))
                         {
                             if (inboundExit != Entity.Null) yieldingAtDriveway.Add(vehicle);
@@ -503,7 +510,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     if (!CanApproachCenter(current, navigation, centerIndex, center, out float remaining,
                         out Entity connector))
                     {
-                        if (float.IsPositiveInfinity(remaining))
+                        if (float.IsPositiveInfinity(remaining) && connector != Entity.Null &&
+                            !OutsideApproach(vehicle, current, center, connector, remaining))
                             CheckMissedEntry(vehicle, current, navigation, centerIndex, connector);
                         // Lookahead can name the center while the car is
                         // still on a preceding road edge. Stopping it there
@@ -516,6 +524,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         continue;
                     }
 
+                    if (OutsideApproach(vehicle, current, center, connector, remaining)) continue;
                     bool hasTurnSpace = TryGetTurnSpace(navigation, centerIndex,
                         center, out float min, out float max);
                     if (hasTurnSpace && EntityManager.HasComponent<TurnLaneRoadsideEntry>(connector))
@@ -846,6 +855,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                         Entity after = navigation[i + 1].m_Lane;
                         bool valid = roadside.Departing
                             ? EntityManager.HasComponent<LaneConnection>(step.m_Lane) &&
+                                (roadside.InsideLane == Entity.Null || after == roadside.InsideLane) &&
                                 closure.SameLane(after, EntityManager.GetComponentData<LaneConnection>(step.m_Lane).m_EndLane) &&
                                 closure.PublicRoad(after) && !IsCenter(after)
                             : IsPropertyContinuation(roadside, after) &&

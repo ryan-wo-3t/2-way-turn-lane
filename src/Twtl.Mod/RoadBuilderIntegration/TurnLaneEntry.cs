@@ -10,6 +10,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
     {
         public Entity Center;
         public Entity Source;
+        public Entity InsideLane;
         public Entity Edge;
         public bool AtStart;
     }
@@ -56,12 +57,13 @@ namespace Twtl.Mod.RoadBuilderIntegration
         public bool Departing;
     }
 
-    /// <summary>A center-to-property turn ending at a native access node.</summary>
+    /// <summary>A center-to-property turn or a merge into a travel lane.</summary>
     public struct TurnLaneRoadsideExit : IComponentData
     {
         public Entity Center;
         public Entity Destination;
         public Entity PropertyEnd;
+        public Entity InsideLane;
         public Entity Edge;
         public bool Departing;
     }

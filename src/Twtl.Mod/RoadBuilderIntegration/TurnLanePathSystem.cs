@@ -323,7 +323,6 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 lastIndexedSideCount = -1;
             }
             if (city == Entity.Null || World.GetExistingSystemManaged<PrefabSystem>() == null) return;
-            CheckPaintDetail();
             if (!trafficChecked)
             {
                 trafficChecked = true;
@@ -1022,6 +1021,9 @@ namespace Twtl.Mod.RoadBuilderIntegration
 
             var sourceCurve = EntityManager.GetComponentData<Curve>(source);
             float sourcePosition = math.clamp(1f - approach / sourceCurve.m_Length, 0.05f, 0.95f);
+            Entity inside = InsideStreetLane(edge, source, centerCurve, sourcePosition);
+            if (inside != Entity.Null) sourceCurve = EntityManager.GetComponentData<Curve>(inside);
+            else if (EntityManager.HasComponent<MasterLane>(source)) return false;
             float centerPosition = atStart
                 ? 0.6f * approach / centerCurve.m_Length
                 : 1f - 0.6f * approach / centerCurve.m_Length;
@@ -1057,6 +1059,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 EntityManager.AddComponentData(entry, default(Game.Net.CarLane));
                 EntityManager.AddComponentData(entry, new TurnLaneEntry
                 {
+                    InsideLane = inside,
                     Center = centerEntity,
                     Source = source,
                     Edge = edge,
@@ -1072,6 +1075,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 if (old.Edge != edge) RemoveFromSubLanes(old.Edge, entry);
                 EntityManager.SetComponentData(entry, new TurnLaneEntry
                 {
+                    InsideLane = inside,
                     Center = centerEntity,
                     Source = source,
                     Edge = edge,
@@ -1392,6 +1396,9 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 centerEntryPosition < 0.05f || centerEntryPosition > 0.95f)
                 return RejectDrivewayGeometry();
 
+            Entity inside = InsideStreetLane(edge, source, centerCurve, sourceEntryPosition);
+            if (inside != Entity.Null) sourceCurve = EntityManager.GetComponentData<Curve>(inside);
+            else if (EntityManager.HasComponent<MasterLane>(source)) return RejectDrivewayGeometry();
             float3 from = MathUtils.Position(sourceCurve.m_Bezier, sourceEntryPosition);
             float3 centerEntry = MathUtils.Position(centerCurve.m_Bezier,
                 centerEntryPosition);
@@ -1425,7 +1432,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
             var key = new RoadsideKey(centerEntity, target.Destination);
             var centerPath = EntityManager.GetComponentData<Lane>(centerEntity);
             Entity entry = EnsureRoadsideEntry(key, edge, source, target.Destination,
-                sourceEntryPosition, centerEntryPosition, entryCurve);
+                sourceEntryPosition, centerEntryPosition, entryCurve, insideLane: inside);
             Entity exit = EnsureRoadsideExit(key, edge, centerPath,
                 centerExitPosition, target, exitCurve);
             if (entry == Entity.Null || exit == Entity.Null) return false;
@@ -1568,7 +1575,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
 
         private Entity EnsureRoadsideExit(RoadsideKey key, Entity edge,
             Lane centerPath, float centerPosition, RoadsideTarget target, Curve curve, bool departing = false,
-            Entity propertyEnd = default)
+            Entity propertyEnd = default, Entity insideLane = default)
         {
             bool created = false;
             if (!knownRoadsideExits.TryGetValue(key, out Entity exit) ||
@@ -1583,6 +1590,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 EntityManager.AddComponentData(exit, default(Game.Net.CarLane));
                 EntityManager.AddComponentData(exit, new TurnLaneRoadsideExit
                 {
+                    InsideLane = insideLane,
                     PropertyEnd = propertyEnd,
                     Departing = departing,
                     Center = key.Center,
@@ -1600,6 +1608,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 if (old.Edge != edge) RemoveFromSubLanes(old.Edge, exit);
                 EntityManager.SetComponentData(exit, new TurnLaneRoadsideExit
                 {
+                    InsideLane = insideLane,
                     PropertyEnd = propertyEnd,
                     Departing = departing,
                     Center = key.Center,

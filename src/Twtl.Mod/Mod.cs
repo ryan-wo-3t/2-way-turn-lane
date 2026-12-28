@@ -58,7 +58,12 @@ namespace Twtl.Mod
             // AddPrefab creates Created entities immediately. Run before PrefabSystem so its
             // same-frame PrefabUpdate lets Road Builder discover them before marker cleanup.
             updateSystem.UpdateBefore<TurnLanePrefabSystem, PrefabSystem>(SystemUpdatePhase.MainLoop);
-            updateSystem.UpdateAt<TurnArrowSystem>(SystemUpdatePhase.MainLoop);
+            updateSystem.UpdateBefore<TurnArrowSystem, Game.Objects.UpdateCollectSystem>(SystemUpdatePhase.Modification5);
+            updateSystem.UpdateBefore<TurnArrowSystem, Game.Net.UpdateCollectSystem>(SystemUpdatePhase.Modification5);
+            updateSystem.UpdateBefore<TurnArrowSystem, Game.Objects.SearchSystem>(SystemUpdatePhase.Modification5);
+            updateSystem.UpdateBefore<TurnArrowSystem, Game.Net.SearchSystem>(SystemUpdatePhase.Modification5);
+            updateSystem.UpdateBefore<ExcludeMarkingsSystem, Game.Serialization.SerializerSystem>(SystemUpdatePhase.Serialize);
+            updateSystem.UpdateAfter<RestoreMarkingsSystem, Game.Serialization.SerializerSystem>(SystemUpdatePhase.Serialize);
             updateSystem.UpdateAfter<TurnLanePathSystem, Game.Pathfind.LaneDataSystem>(SystemUpdatePhase.ModificationEnd);
             updateSystem.UpdateBefore<TurnLanePathSystem, Game.Pathfind.LanesModifiedSystem>(SystemUpdatePhase.ModificationEnd);
             updateSystem.UpdateBefore<DrivewayRoutingSystem, Game.Simulation.CarNavigationSystem>(SystemUpdatePhase.GameSimulation);

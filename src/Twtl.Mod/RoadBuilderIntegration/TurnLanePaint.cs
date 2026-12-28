@@ -1,335 +1,207 @@
 using System;
 using System.Collections.Generic;
 using Colossal.Mathematics;
+using Game.Common;
 using Game.Net;
+using Game.Pathfind;
+using Game.Prefabs;
 using Game.Rendering;
-using RoadBuilder.Utilities;
 using Twtl.Core;
 using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
-using UnityEngine;
-using UnityEngine.Rendering;
-using Object = UnityEngine.Object;
 
 namespace Twtl.Mod.RoadBuilderIntegration
 {
-    // A static surface mesh per center. No colliders, road entities, saved
-    // components or per-frame rendering callback. Reuse meshes across refreshes.
     public partial class TurnLanePathSystem
     {
         private sealed class PaintedLane
         {
             internal Curve Curve;
+            internal Entity Center;
+            internal Entity Edge;
             internal float Width;
-            internal bool Start, End, LeftHand, NativeDivider;
+            internal bool Start, End, LeftHand;
             internal bool StartExclusive, EndExclusive;
             internal readonly List<ApproachArrow> Arrows = new List<ApproachArrow>();
-            internal GameObject Root = null!;
-            internal Mesh Mesh = null!;
-            internal LODGroup Lod = null!;
-
-            internal void Destroy()
-            {
-                if (Root != null) Object.Destroy(Root);
-                if (Mesh != null) Object.Destroy(Mesh);
-            }
+            internal readonly Dictionary<Entity, BoundsMask> Dividers = new Dictionary<Entity, BoundsMask>();
+            internal readonly List<Entity> Marks = new List<Entity>();
         }
 
         private readonly Dictionary<Entity, PaintedLane> paint = new Dictionary<Entity, PaintedLane>();
         private readonly List<Entity> oldPaint = new List<Entity>();
-        private Material[]? paints;
+        private readonly Dictionary<string, Entity> markingPrefabs = new Dictionary<string, Entity>();
+        private const string YellowLine = "NA Car Center Line - Single Lane";
+        private const string WhiteLine = "NA Highway Edge Line";
         private bool paintFailed;
-        private int markingLod = -1;
-        private float appliedDetail;
-        private RenderingSystem? rendering;
 
         private void ClearPaint()
         {
             foreach (var lane in paint.Values) RemovePaint(lane);
             paint.Clear();
             pendingArrows.Clear();
-            markingLod = -1;
-            if (paints != null)
-                foreach (var material in paints)
-                    if (material != null) Object.Destroy(material);
-            paints = null;
-        }
-
-        private void RefreshPaint()
-        {
-            if (paintFailed) return;
-            try
-            {
-                oldPaint.Clear();
-                foreach (var lane in paint.Keys)
-                    if (!centerLanes.Contains(lane)) oldPaint.Add(lane);
-                foreach (var lane in oldPaint)
-                {
-                    RemovePaint(paint[lane]);
-                    paint.Remove(lane);
-                }
-                foreach (var lane in touchedCenters)
-                {
-                    bool start = wantedEntries.Contains(new EntryKey(lane, true));
-                    bool end = wantedEntries.Contains(new EntryKey(lane, false));
-                    bool left = cityConfiguration.leftHandTraffic;
-                    var curve = EntityManager.GetComponentData<Curve>(lane);
-                    var prefab = EntityManager.GetComponentData<Game.Prefabs.PrefabRef>(lane);
-                    var prefabs = World.GetExistingSystemManaged<Game.Prefabs.PrefabSystem>();
-                    float width = prefabs.TryGetSpecificPrefab<Game.Prefabs.NetLanePrefab>(prefab, out var physical)
-                        && physical.name == TurnLanePrefabSystem.WideLane ? 4f : 3f;
-                    bool nativeDivider = HasMarkedNeighbors(lane, prefabs);
-                    if (markingLod < 0) markingLod = FindMarkingLod(prefabs);
-                    bool startExclusive = start && exclusivePockets.Contains(new EntryKey(lane, true));
-                    bool endExclusive = end && exclusivePockets.Contains(new EntryKey(lane, false));
-                    if (startExclusive || endExclusive) pendingArrows.Add(lane);
-                    if (paint.TryGetValue(lane, out var old))
-                    {
-                        if (old.Root != null && old.Width == width && old.Start == start && old.End == end &&
-                            old.StartExclusive == startExclusive && old.EndExclusive == endExclusive &&
-                            old.LeftHand == left && old.NativeDivider == nativeDivider && old.Curve.Equals(curve)) continue;
-                        RemovePaint(old);
-                    }
-                    if (paints == null)
-                    {
-                        var shader = Shader.Find("HDRP/Lit");
-                        if (shader == null || !shader.isSupported)
-                            throw new InvalidOperationException("HDRP road paint shader unavailable.");
-                        paints = new Material[2];
-                        paints[0] = PaintMaterial(shader, new Color(.79f, .57f, .045f));
-                        paints[1] = PaintMaterial(shader, new Color(.76f, .74f, .66f));
-                        // Keep the native yellow road decal off the white approach stripe.
-                        paints[1].SetFloat("colossal_DecalLayerMask", math.asfloat((int)DecalLayers.Other));
-                    }
-                    var item = new PaintedLane { Curve = curve, Width = width, Start = start, End = end,
-                        StartExclusive = startExclusive, EndExclusive = endExclusive,
-                        LeftHand = left, NativeDivider = nativeDivider };
-                    paint[lane] = item;
-                    item.Mesh = new Mesh { name = "TWTL paint", hideFlags = HideFlags.DontSave };
-                    item.Root = new GameObject("TWTL paint") { hideFlags = HideFlags.DontSave };
-                    item.Root.AddComponent<MeshFilter>().sharedMesh = item.Mesh;
-                    var renderer = item.Root.AddComponent<MeshRenderer>();
-                    renderer.shadowCastingMode = ShadowCastingMode.Off;
-                    renderer.renderingLayerMask = 1u | ((uint)DecalLayers.Other << 8);
-                    renderer.sharedMaterials = paints;
-                    BuildPaint(item, (float)options.TransitionLength);
-                    item.Lod = item.Root.AddComponent<LODGroup>();
-                    item.Lod.SetLODs(new[] { new LOD(0.01f, new Renderer[] { renderer }) });
-                    item.Lod.localReferencePoint = item.Mesh.bounds.center;
-                    item.Lod.size = PaintLodSize();
-                }
-                if (pendingArrows.Count != 0) World.GetExistingSystemManaged<TurnArrowSystem>().Schedule(this);
-            }
-            catch (Exception error)
-            {
-                paintFailed = true;
-                ClearPaint();
-                Mod.Log.Warn("[TWTL-PAINT] Disabled surface paint: " + error.Message);
-            }
+            markingPrefabs.Clear();
         }
 
         private void RemovePaint(PaintedLane item)
         {
             RestoreArrows(item);
-            item.Destroy();
+            foreach (Entity mark in item.Marks)
+                if (EntityManager.HasComponent<TurnLaneMarking>(mark) && !EntityManager.HasComponent<Deleted>(mark))
+                    EntityManager.AddComponent<Deleted>(mark);
+            item.Marks.Clear();
         }
 
-        private bool HasMarkedNeighbors(Entity lane, Game.Prefabs.PrefabSystem prefabs)
+        private void RefreshPaint()
         {
-            var edge = EntityManager.GetComponentData<Game.Common.Owner>(lane).m_Owner;
-            var roadRef = EntityManager.GetComponentData<Game.Prefabs.PrefabRef>(edge);
-            if (!prefabs.TryGetSpecificPrefab<Game.Prefabs.NetGeometryPrefab>(roadRef, out var road)) return false;
-            var sections = road.m_Sections;
-            for (int i = 0; i < sections.Length; i++)
-                if (TurnLanePrefabSystem.IsSection(sections[i].m_Section.name))
-                    return Marked(i, -1) && Marked(i, 1);
-            return false;
-
-            bool Marked(int index, int step)
+            if (paintFailed) return;
+            oldPaint.Clear();
+            foreach (var lane in paint.Keys)
+                if (!centerLanes.Contains(lane)) oldPaint.Add(lane);
+            foreach (var lane in oldPaint)
             {
-                for (int i = index + step; i >= 0 && i < sections.Length; i += step)
-                {
-                    string name = sections[i].m_Section.name;
-                    if (name == "Road Median 0") continue;
-                    return name.StartsWith("Car Drive Section ", StringComparison.Ordinal) ||
-                        name.StartsWith("Highway Drive Section ", StringComparison.Ordinal);
-                }
-                return false;
+                RemovePaint(paint[lane]);
+                paint.Remove(lane);
             }
+            foreach (var lane in touchedCenters) pendingArrows.Add(lane);
+            if (pendingArrows.Count != 0) World.GetExistingSystemManaged<TurnArrowSystem>().Schedule(this);
         }
 
-        private int FindMarkingLod(Game.Prefabs.PrefabSystem prefabs)
+        // Resolve by prefab name once per city. The lane and object archetypes
+        // supply the game's own decal materials, curve projection and LOD.
+        private void IndexMarkings(PrefabSystem prefabs)
         {
-            // Sample mesh prefabs once per city, never the live road network.
-            // Use the median so an unusual prop doesn't set every lane's cutoff.
-            using var query = EntityManager.CreateEntityQuery(
-                ComponentType.ReadOnly<Game.Prefabs.MeshData>(), ComponentType.ReadOnly<Game.Prefabs.PrefabData>());
-            using var meshes = query.ToEntityArray(Allocator.Temp);
-            var limits = new List<int>();
-            foreach (Entity mesh in meshes)
+            if (markingPrefabs.Count != 0) return;
+            using var query = EntityManager.CreateEntityQuery(new EntityQueryDesc
             {
-                if (!prefabs.TryGetSpecificPrefab<Game.Prefabs.PrefabBase>(mesh, out var prefab)) continue;
-                string name = prefab.name;
-                if (name.IndexOf("marking", StringComparison.OrdinalIgnoreCase) < 0 ||
-                    (name.IndexOf("road", StringComparison.OrdinalIgnoreCase) < 0 &&
-                     name.IndexOf("lane", StringComparison.OrdinalIgnoreCase) < 0)) continue;
-                int min = EntityManager.GetComponentData<Game.Prefabs.MeshData>(mesh).m_MinLod;
-                if (min > 0 && min < 255) limits.Add(min);
+                All = new[] { ComponentType.ReadOnly<PrefabData>() },
+                Any = new[] { ComponentType.ReadOnly<SecondaryLaneData>(), ComponentType.ReadOnly<LaneDirectionData>() }
+            });
+            using var entities = query.ToEntityArray(Allocator.Temp);
+            foreach (var entity in entities)
+            {
+                string name = prefabs.GetPrefabName(entity);
+                if (name == YellowLine || name == WhiteLine || name.StartsWith("NA RoadArrow ", StringComparison.Ordinal))
+                    markingPrefabs[name] = entity;
             }
-            limits.Sort();
-            int cutoff = limits.Count == 0 ? RenderingUtils.CalculateLodLimit(.18f) : limits[limits.Count / 2];
-            Mod.Log.Info($"[TWTL-PAINT] Road marking mesh samples={limits.Count} minLod={cutoff}.");
-            return cutoff;
+            foreach (var name in new[] { YellowLine, WhiteLine, "NA RoadArrow Left90", "NA RoadArrow Right90" })
+                if (!markingPrefabs.ContainsKey(name)) throw new InvalidOperationException("Missing marking " + name);
         }
 
-        // Cities II's reference projection uses 540 / tan(half FOV).
-        // Translate its cutoff to a Unity LODGroup with a 1% screen threshold.
-        // The projected width of a line, not segment length, controls visibility.
-        private float PaintLodSize()
+        private void BuildPaint(PaintedLane item)
         {
-            rendering ??= World.GetExistingSystemManaged<RenderingSystem>();
-            float detail = math.max(.01f, rendering?.levelOfDetail ?? 1f);
-            float limit = detail * RenderingUtils.CalculateDistanceFactor(markingLod);
-            // Native decals filter out at distance. A thin mesh instead leaves
-            // isolated pixels once its 18 cm dashes project below a quarter pixel.
-            const float maxMetersPerPixel = .18f / .25f;
-            appliedDetail = math.min(limit, maxMetersPerPixel) / math.max(.01f, QualitySettings.lodBias);
-            return 10.8f * appliedDetail;
-        }
-
-        private void CheckPaintDetail()
-        {
-            if (paint.Count == 0 || paintFailed) return;
-            float previous = appliedDetail;
-            float size = PaintLodSize();
-            if (previous == appliedDetail) return;
-            foreach (var lane in paint.Values)
-                if (lane.Lod != null) lane.Lod.size = size;
-        }
-
-        private static Material PaintMaterial(Shader shader, Color color)
-        {
-            var material = new Material(shader) { hideFlags = HideFlags.DontSave };
-            material.SetColor("_BaseColor", color);
-            material.SetFloat("_Smoothness", .18f);
-            return material;
-        }
-
-        private static void BuildPaint(PaintedLane item, float approach)
-        {
-            var vertices = new List<Vector3>();
-            var yellow = new List<int>();
-            var white = new List<int>();
             var curve = item.Curve;
-            foreach (var mark in LanePaint.Plan(curve.m_Length, approach, item.Start, item.End,
-                item.LeftHand, item.NativeDivider))
+            float length = curve.m_Length;
+            var geometry = EntityManager.GetComponentData<EdgeGeometry>(item.Edge);
+            var road = EntityManager.GetComponentData<Composition>(item.Edge).m_Edge;
+            var composition = EntityManager.GetComponentData<NetCompositionData>(road);
+            foreach (var mark in LanePaint.Plan(length, (float)options.TransitionLength,
+                item.Start, item.End, item.LeftHand))
             {
                 if (mark.Kind == PaintKind.TurnArrow)
                 {
-                    PaintTurn(mark.From, mark.To, mark.Side, 0f);
+                    float t = (mark.From + mark.To) * .5f / length;
+                    float3 direction = MathUtils.Tangent(curve.m_Bezier, t) * math.sign(mark.To - mark.From);
+                    var pose = new Game.Objects.Transform(Point(t * length, 0),
+                        quaternion.LookRotationSafe(direction, math.up()));
+                    AddArrow(item, pose, item.LeftHand ? "Right90" : "Left90");
                     continue;
                 }
-                bool dashed = mark.Kind == PaintKind.Dash;
-                float offset = mark.LineOffset(item.Width, item.NativeDivider);
-                float half = !dashed && item.NativeDivider ? .13f : .09f;
-                int steps = (int)math.ceil((mark.To - mark.From) / 1.5f);
-                var p = Point(mark.From, offset - half);
-                var q = Point(mark.From, offset + half);
-                for (int i = 1; i <= steps; i++)
+                float side = mark.LineOffset(item.Width);
+                if (mark.Yellow)
                 {
-                    float x = math.lerp(mark.From, mark.To, (float)i / steps);
-                    var r = Point(x, offset - half);
-                    var s = Point(x, offset + half);
-                    Quad(mark.Yellow ? yellow : white, p, q, r, s);
-                    p = r;
-                    q = s;
+                    Line(mark.From, side, mark.To, side, true);
+                    continue;
+                }
+
+                // Measure from the stop line back toward the shared part.
+                float origin = mark.From == 0 ? 0 : length;
+                float sign = mark.From == 0 ? 1 : -1;
+                float storage = mark.StorageLength;
+                float taper = mark.To - mark.From - storage;
+                float Station(float t) => origin + sign * (storage + t * taper);
+                Line(origin, side, Station(0), side, false);
+                float inner = mark.TaperOffset(item.Width, 0);
+                Line(origin, inner, Station(0), inner, true);
+                if (taper < .2f) continue;
+                // Follow the connector with a smooth yellow boundary. The
+                // diagonals stop at its edge, out of the turning path.
+                for (int i = 0; i < 8; i++)
+                {
+                    float t = i / 8f, next = (i + 1) / 8f;
+                    Line(Station(t), mark.TaperOffset(item.Width, t),
+                        Station(next), mark.TaperOffset(item.Width, next), true);
+                }
+                for (int i = 1; i <= 3; i++)
+                {
+                    float t = i * .25f;
+                    float offset = mark.TaperOffset(item.Width, t);
+                    float run = math.min(math.abs(offset + side), (1 - t) * taper);
+                    Line(Station(t), offset, Station(t) + sign * run, -side, true);
                 }
             }
-            foreach (var arrow in item.Arrows) PaintAdjacent(arrow);
-            var mesh = item.Mesh;
-            mesh.Clear();
-            if (vertices.Count >= 65535) mesh.indexFormat = IndexFormat.UInt32;
-            mesh.SetVertices(vertices);
-            mesh.subMeshCount = 2;
-            mesh.SetTriangles(yellow, 0);
-            mesh.SetTriangles(white, 1);
-            mesh.RecalculateNormals();
-            mesh.RecalculateBounds();
 
-            // Stock decals need the game's decal pass. Draw the bend on the
-            // same surface and LOD as the stripes, mirrored for left-hand traffic.
-            void PaintTurn(float from, float to, int side, float center)
+            float3 Point(float station, float offset)
             {
-                const float half = .16f, radius = .74f, bend = 3.56f;
-                const int segments = 16;
-                Vector3 At(float along, float across) =>
-                    Point(math.lerp(from, to, along / 5f), center + across * side);
-                Vector3 Arc(float angle, float r) =>
-                    At(bend + math.sin(angle) * r, .22f - math.cos(angle) * r);
-
-                var outer = Arc(0, radius + half);
-                var inner = Arc(0, radius - half);
-                Quad(white, At(0, -.52f - half), At(0, -.52f + half), outer, inner);
-                for (int i = 1; i <= segments; i++)
-                {
-                    float angle = math.PI * .5f * i / segments;
-                    var nextOuter = Arc(angle, radius + half);
-                    var nextInner = Arc(angle, radius - half);
-                    Quad(white, outer, inner, nextOuter, nextInner);
-                    outer = nextOuter;
-                    inner = nextInner;
-                }
-                var a = At(4.3f + half, .46f);
-                var b = At(4.3f - half, .46f);
-                var tip = At(4.3f, 1.12f);
-                Quad(white, outer, inner, a, b);
-                Triangle(white, a, b, tip);
-                Triangle(white, a, tip, At(5, .34f));
-                Triangle(white, b, tip, At(3.6f, .34f));
+                float t = math.saturate(station / length);
+                var p = MathUtils.Position(curve.m_Bezier, t);
+                var tangent = math.normalizesafe(MathUtils.Tangent(curve.m_Bezier, t).xz);
+                p.xz += new float2(tangent.y, -tangent.x) * offset;
+                var pieces = EntityManager.GetBuffer<NetCompositionPiece>(road, true);
+                var pieceData = GetComponentLookup<NetPieceData>(true);
+                if (NetUtils.TryGetSurfaceHeight(geometry, composition, pieces, ref pieceData, p, out float y)
+                    && math.isfinite(y)) p.y = y + .01f;
+                return p;
             }
 
-            void PaintAdjacent(ApproachArrow arrow)
+            void Line(float from, float a, float to, float b, bool yellow)
             {
-                int direction = arrow.Direction;
-                if (arrow.Turn)
-                {
-                    int side = item.LeftHand ? -direction : direction;
-                    PaintTurn(arrow.Station - direction * 2.5f, arrow.Station + direction * 2.5f,
-                        side, arrow.Offset + (arrow.Straight ? side * .52f : 0f));
-                }
-                if (!arrow.Straight) return;
-                Vector3 At(float along, float across) =>
-                    Point(arrow.Station + direction * along, arrow.Offset + across);
-                Quad(white, At(-2.8f, -.19f), At(-2.8f, .19f), At(.6f, -.19f), At(.6f, .19f));
-                Triangle(white, At(.6f, -.54f), At(.6f, .54f), At(2.8f, 0));
+                if (math.abs(to - from) < .1f) return;
+                float3 start = Point(from, a), end = Point(to, b);
+                float3 Mid(float t) => Point(math.lerp(from, to, t), math.lerp(a, b, t));
+                // Interpolate the offset path at thirds, including elevation.
+                float3 u = 27 * Mid(1f / 3) - 8 * start - end;
+                float3 v = 27 * Mid(2f / 3) - start - 8 * end;
+                var path = new Bezier4x3(start, (2 * u - v) / 18, (2 * v - u) / 18, end);
+                AddLine(item, markingPrefabs[yellow ? YellowLine : WhiteLine], path);
             }
+        }
 
-            Vector3 Point(float station, float side)
+        private void AddLine(PaintedLane item, Entity prefab, Bezier4x3 path)
+        {
+            var archetype = EntityManager.GetComponentData<NetLaneArchetypeData>(prefab).m_LaneArchetype;
+            var entity = CreateMark(item, prefab, archetype);
+            EntityManager.RemoveComponent<Game.Net.SecondaryLane>(entity);
+            EntityManager.SetComponentData(entity, new Curve { m_Bezier = path, m_Length = MathUtils.Length(path) });
+            EntityManager.AddComponentData(entity, default(Game.Net.Elevation));
+            EntityManager.SetComponentData(entity, new Lane
             {
-                float t = math.saturate(station / curve.m_Length);
-                float3 p = MathUtils.Position(curve.m_Bezier, t);
-                float2 along = math.normalizesafe(MathUtils.Tangent(curve.m_Bezier, t).xz);
-                return new Vector3(p.x + along.y * side, p.y + .025f, p.z - along.x * side);
-            }
+                m_StartNode = new PathNode(new PathNode(entity, (ushort)0), true),
+                m_MiddleNode = new PathNode(new PathNode(entity, (ushort)1), true),
+                m_EndNode = new PathNode(new PathNode(entity, (ushort)2), true)
+            });
+        }
 
-            void Quad(List<int> indices, Vector3 a, Vector3 b, Vector3 c, Vector3 d)
-            {
-                Triangle(indices, a, b, c);
-                Triangle(indices, c, b, d);
-            }
+        private void AddArrow(PaintedLane item, Game.Objects.Transform pose, string name)
+        {
+            Entity prefab = markingPrefabs["NA RoadArrow " + name];
+            var entity = CreateMark(item, prefab, EntityManager.GetComponentData<ObjectData>(prefab).m_Archetype);
+            EntityManager.SetComponentData(entity, pose);
+        }
 
-            void Triangle(List<int> indices, Vector3 a, Vector3 b, Vector3 c)
-            {
-                int first = vertices.Count;
-                vertices.Add(a);
-                vertices.Add(b);
-                vertices.Add(c);
-                bool up = Vector3.Cross(b - a, c - a).y >= 0;
-                indices.Add(first);
-                indices.Add(first + (up ? 1 : 2));
-                indices.Add(first + (up ? 2 : 1));
-            }
+        private Entity CreateMark(PaintedLane item, Entity prefab, EntityArchetype archetype)
+        {
+            var entity = EntityManager.CreateEntity(archetype: archetype);
+            EntityManager.AddComponent<TurnLaneMarking>(entity);
+            item.Marks.Add(entity);
+            EntityManager.SetComponentData(entity, new PrefabRef(prefab));
+            // These markings describe one center lane. Edge-owned line
+            // decals are treated as replaceable dividers by road paint mods.
+            EntityManager.AddComponentData(entity, new Owner(item.Center));
+            EntityManager.AddComponent<Created>(entity);
+            EntityManager.AddComponent<Updated>(entity);
+            EntityManager.AddComponent<BatchesUpdated>(entity);
+            return entity;
         }
     }
 }

@@ -13,15 +13,24 @@ namespace Twtl.Core
         public readonly int Side;
         public readonly bool Yellow;
 
-        public float LineOffset(float width, bool nativeDivider = false)
+        public float LineOffset(float width)
         {
             if (Kind == PaintKind.TurnArrow) throw new InvalidOperationException("Arrows have no boundary offset.");
             if (width != 3 && width != 4) throw new ArgumentOutOfRangeException(nameof(width));
-            // The neighbouring marked drive piece paints its own divider
-            // just outside the lane. Align the white pocket over that stripe.
-            float edge = width * .5f + (nativeDivider ? .34f : 0);
-            float inset = nativeDivider ? .40f : .46f;
-            return Side * (edge - (Kind == PaintKind.Dash ? inset : 0));
+            return Side * (width * .5f - (Kind == PaintKind.Dash ? .46f : 0));
+        }
+
+        // The junction connector meets the center at 60% of the approach.
+        // Keep the white boundary on the storage section and leave an open
+        // entrance alongside the hatched taper (B.C. Figure 7.32).
+        public float StorageLength => Math.Min(To - From, Math.Max(12f, (To - From) * .6f));
+
+        public float TaperOffset(float width, float progress)
+        {
+            if (Kind != PaintKind.Solid || Yellow) throw new InvalidOperationException();
+            if (!(progress >= 0 && progress <= 1)) throw new ArgumentOutOfRangeException(nameof(progress));
+            float blend = progress * progress * (3f - 2f * progress);
+            return -LineOffset(width) + Side * (.36f + (width - .36f) * blend);
         }
 
         private LanePaint(PaintKind kind, float from, float to, int side, bool yellow)
@@ -34,7 +43,7 @@ namespace Twtl.Core
         }
 
         public static IEnumerable<LanePaint> Plan(float length, float approach,
-            bool startTurn, bool endTurn, bool leftHand, bool nativeDivider = false)
+            bool startTurn, bool endTurn, bool leftHand)
         {
             if (!(length > 0 && length <= 10000 && approach > 0 && approach < float.PositiveInfinity))
                 yield break;
@@ -43,12 +52,12 @@ namespace Twtl.Core
             float first = startTurn ? pocket : 0, last = endTurn ? length - pocket : length;
             for (int side = -1; side <= 1; side += 2)
             {
-                if (startTurn && (!nativeDivider || side == forwardTurn))
+                if (startTurn)
                     yield return new LanePaint(PaintKind.Solid, 0, first, side, side == -forwardTurn);
-                if (endTurn && (!nativeDivider || side == -forwardTurn))
+                if (endTurn)
                     yield return new LanePaint(PaintKind.Solid, last, length, side, side == forwardTurn);
                 if (last <= first) continue;
-                if (!nativeDivider) yield return new LanePaint(PaintKind.Solid, first, last, side, true);
+                yield return new LanePaint(PaintKind.Solid, first, last, side, true);
                 // Center the 3 m dashes and 6 m gaps inside the shared part.
                 int count = (int)((last - first + 6) / 9);
                 float from = (first + last - (9 * count - 6)) / 2;

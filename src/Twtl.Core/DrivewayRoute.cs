@@ -91,6 +91,13 @@ namespace Twtl.Core
             return true;
         }
 
+        // Allow a lane change to finish while the car is still upstream.
+        // The target is ahead of the vehicle, so keep at least one native
+        // navigation update of travel before the branch.
+        public static bool MissedInsideLane(float remaining, float speed, bool changingIn) =>
+            !(speed >= 0 && speed < float.PositiveInfinity &&
+              remaining > Math.Max(changingIn ? 1.5f : 5f, speed * (changingIn ? .3f : .65f)));
+
         // The game's navigation queue holds twelve steps. Leave late lane
         // changes to native navigation instead of inserting a last-second target.
         public static bool CanRequestInside(int count, float start, float end, float laneLength,
@@ -116,6 +123,12 @@ namespace Twtl.Core
             double speed = Math.Sqrt(delay * delay + 2 * a * room) - delay;
             return Math.Min(nativeCap, (float)speed);
         }
+
+        // A sibling lane at the same station is still a different merge.
+        public static bool MatchesMergeStart(float join, float start, float end,
+            bool adjacent, byte blockageStart, byte blockageEnd) =>
+            adjacent && join > 0f && join < 1f && Math.Abs(start - join) < .002f &&
+            start < end && TransitCut.IsSpanOpen(start, end, blockageStart, blockageEnd);
 
         public static bool MergeGap(float rear, float front, float speed, float clearance,
             float reaction)

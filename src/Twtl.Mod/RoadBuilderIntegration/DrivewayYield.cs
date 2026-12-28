@@ -5,6 +5,7 @@ using Game.Vehicles;
 using Twtl.Core;
 using Unity.Entities;
 using Unity.Mathematics;
+using NavigationFlags = Game.Vehicles.CarLaneFlags;
 
 namespace Twtl.Mod.RoadBuilderIntegration
 {
@@ -34,6 +35,18 @@ namespace Twtl.Mod.RoadBuilderIntegration
             if (TrafficWindow.Enabled) closure.Observations.MissedEntries++;
         }
 
+        private Entity EntryLane(Entity connector, Entity center)
+        {
+            if (EntityManager.HasComponent<TurnLaneEntry>(connector))
+            {
+                var junction = EntityManager.GetComponentData<TurnLaneEntry>(connector);
+                return junction.Center == center ? junction.InsideLane : Entity.Null;
+            }
+            if (!EntityManager.HasComponent<TurnLaneRoadsideEntry>(connector)) return Entity.Null;
+            var turn = EntityManager.GetComponentData<TurnLaneRoadsideEntry>(connector);
+            return turn.Center == center && !turn.Departing ? turn.InsideLane : Entity.Null;
+        }
+
         // Use the same zero-length GroupTarget that native navigation uses
         // to request a particular lane in a group. Only the game initiates
         // the lateral movement and manages the lane change and its clearance.
@@ -43,10 +56,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
             if (centerIndex < 1 || nav.Length >= 12) return false;
             int at = centerIndex - 1;
             Entity connector = nav[at].m_Lane;
-            if (!EntityManager.HasComponent<TurnLaneRoadsideEntry>(connector)) return false;
-            var turn = EntityManager.GetComponentData<TurnLaneRoadsideEntry>(connector);
-            Entity inside = turn.InsideLane;
-            if (turn.Center != center || turn.Departing || inside == Entity.Null || inside == turn.Source ||
+            Entity inside = EntryLane(connector, center);
+            if (inside == Entity.Null ||
                 !EntityManager.HasComponent<SlaveLane>(inside) ||
                 EntityManager.HasComponent<Deleted>(inside) ||
                 !EntityManager.HasComponent<LaneConnection>(connector)) return false;
@@ -58,14 +69,16 @@ namespace Twtl.Mod.RoadBuilderIntegration
             // the branch. A future approach can be selected before entering it.
             float speed = at == 0 && EntityManager.HasComponent<Game.Objects.Moving>(vehicle)
                 ? math.length(EntityManager.GetComponentData<Game.Objects.Moving>(vehicle).m_Velocity) : 0f;
-            if (!EntityManager.HasComponent<SlaveLane>(road) || !closure.SameLane(road, turn.Source) ||
-                !closure.SameLane(inside, turn.Source) || !EntityManager.HasComponent<Curve>(road) ||
+            if (!EntityManager.HasComponent<SlaveLane>(road) || !closure.SameLane(road, link.m_StartLane) ||
+                !closure.SameLane(inside, link.m_StartLane) || !EntityManager.HasComponent<Curve>(road) ||
                 math.abs(extent.y - link.m_StartPosition) > .002f ||
                 !DrivewayRoute.CanRequestInside(nav.Length, extent.x, extent.y,
                     EntityManager.GetComponentData<Curve>(road).m_Length,
                     (flags & Game.Vehicles.CarLaneFlags.FixedLane) != 0,
-                    (flags & Game.Vehicles.CarLaneFlags.GroupTarget) != 0, speed) ||
-                !MatchesDriveway(turn, connector, nav, centerIndex)) return false;
+                    (flags & Game.Vehicles.CarLaneFlags.GroupTarget) != 0, speed)) return false;
+            if (EntityManager.HasComponent<TurnLaneRoadsideEntry>(connector) &&
+                !MatchesDriveway(EntityManager.GetComponentData<TurnLaneRoadsideEntry>(connector),
+                    connector, nav, centerIndex)) return false;
             EntityManager.GetBuffer<CarNavigationLane>(vehicle).Insert(at, new CarNavigationLane
             {
                 m_Lane = inside,
@@ -84,10 +97,51 @@ namespace Twtl.Mod.RoadBuilderIntegration
         {
             if ((hint.m_Flags & Game.Vehicles.CarLaneFlags.GroupTarget) == 0 ||
                 hint.m_CurvePosition.x != hint.m_CurvePosition.y ||
-                !EntityManager.HasComponent<TurnLaneRoadsideEntry>(entry)) return false;
-            var turn = EntityManager.GetComponentData<TurnLaneRoadsideEntry>(entry);
-            return !turn.Departing && turn.Center == center && turn.InsideLane == hint.m_Lane &&
-                closure.SameLane(current, turn.Source);
+                !EntityManager.HasComponent<LaneConnection>(entry)) return false;
+            return hint.m_Lane != Entity.Null && EntryLane(entry, center) == hint.m_Lane &&
+                closure.SameLane(current, EntityManager.GetComponentData<LaneConnection>(entry).m_StartLane);
+        }
+
+        // A driver outside the receiving lane must finish the lane change
+        // before committing. If it is too late, continue on the current
+        // street and let pathfinding choose a legal return to the destination.
+        private bool OutsideApproach(Entity vehicle, CarCurrentLane current, Entity center,
+            Entity connector, float remaining)
+        {
+            Entity inside = EntryLane(connector, center);
+            if (inside == Entity.Null || current.m_Lane == connector ||
+                !EntityManager.HasComponent<LaneConnection>(connector)) return false;
+            var link = EntityManager.GetComponentData<LaneConnection>(connector);
+            if (!closure.SameLane(current.m_Lane, link.m_StartLane) ||
+                !EntityManager.HasComponent<Curve>(current.m_Lane)) return false;
+            if (float.IsPositiveInfinity(remaining))
+            {
+                if (current.m_CurvePosition.x <= link.m_StartPosition) return false;
+                remaining = 0f;
+            }
+            if (current.m_Lane == inside && (current.m_ChangeLane == Entity.Null ||
+                current.m_ChangeLane == connector)) return false;
+            if (!EntityManager.HasComponent<Game.Objects.Moving>(vehicle) ||
+                !EntityManager.HasComponent<Game.Prefabs.PrefabRef>(vehicle)) return true;
+            var moving = EntityManager.GetComponentData<Game.Objects.Moving>(vehicle);
+            if (!DrivewayRoute.MissedInsideLane(remaining, math.length(moving.m_Velocity),
+                current.m_ChangeLane == inside)) return true;
+            var prefab = EntityManager.GetComponentData<Game.Prefabs.PrefabRef>(vehicle).m_Prefab;
+            if (!EntityManager.HasComponent<Game.Prefabs.CarData>(prefab) || !RequestNewRoute(vehicle)) return true;
+            var nav = EntityManager.GetBuffer<CarNavigationLane>(vehicle);
+            nav.Clear();
+            current.m_CurvePosition.z = 1f;
+            var cars = GetComponentLookup<Game.Net.CarLane>(true);
+            var pedestrians = GetComponentLookup<Game.Net.PedestrianLane>(true);
+            var curves = GetComponentLookup<Curve>(true);
+            VehicleUtils.ClearNavigationForPathfind(moving, EntityManager.GetComponentData<Game.Prefabs.CarData>(prefab),
+                false, ref current, nav, ref cars, ref pedestrians, ref curves);
+            float length = curves[current.m_Lane].m_Length;
+            current.m_CurvePosition.z = math.max(current.m_CurvePosition.z,
+                math.saturate(link.m_StartPosition + 3f / math.max(1f, length)));
+            EntityManager.SetComponentData(vehicle, current);
+            if (TrafficWindow.Enabled) closure.Observations.MissedEntries++;
+            return true;
         }
 
         private bool MatchesDriveway(TurnLaneRoadsideEntry movement, Entity entry,
@@ -128,6 +182,33 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 front, (float)options.StandstillClearance, braking);
         }
 
+        // The path names a physical lane, which CS2 initially fixes for
+        // the whole step. Constrain only the join so normal lane selection
+        // can resume on the street. Never move an existing reservation.
+        private bool PrepareMerge(DynamicBuffer<CarNavigationLane> nav, int index,
+            Entity inside, LaneConnection merge)
+        {
+            if (inside == Entity.Null) return !EntityManager.HasComponent<MasterLane>(merge.m_EndLane);
+            if (!EntityManager.HasComponent<SlaveLane>(inside) ||
+                EntityManager.HasComponent<Deleted>(inside) || !closure.SameLane(inside, merge.m_EndLane) ||
+                !EntityManager.HasComponent<Game.Net.CarLane>(inside)) return false;
+            var step = nav[index];
+            var road = EntityManager.GetComponentData<Game.Net.CarLane>(inside);
+            if ((road.m_Flags & (Game.Net.CarLaneFlags.Forbidden | Game.Net.CarLaneFlags.PublicOnly)) != 0 ||
+                !DrivewayRoute.MatchesMergeStart(merge.m_EndPosition, step.m_CurvePosition.x,
+                    step.m_CurvePosition.y, step.m_Lane == inside,
+                    road.m_BlockageStart, road.m_BlockageEnd)) return false;
+
+            const NavigationFlags committed = NavigationFlags.Reserved | NavigationFlags.GroupTarget |
+                NavigationFlags.Interruption;
+            if ((step.m_Flags & committed) == 0 && (step.m_Flags & NavigationFlags.FixedStart) == 0)
+            {
+                step.m_Flags = (step.m_Flags & ~NavigationFlags.FixedLane) | NavigationFlags.FixedStart;
+                nav[index] = step;
+            }
+            return true;
+        }
+
         private bool ShouldYieldAtExit(Entity vehicle, Entity center, DynamicBuffer<CarNavigationLane> nav,
             out Entity inboundExit)
         {
@@ -148,6 +229,11 @@ namespace Twtl.Mod.RoadBuilderIntegration
             var merge = EntityManager.GetComponentData<LaneConnection>(exit);
             if (i + 1 >= nav.Length || !closure.SameLane(nav[i + 1].m_Lane, merge.m_EndLane))
                 return false; // Native navigation owns recovery from a changed route.
+            if (!PrepareMerge(nav, i + 1, turn.InsideLane, merge))
+            {
+                RequestNewRoute(vehicle);
+                return true;
+            }
             Entity target = nav[i + 1].m_Lane;
             if (!EntityManager.HasComponent<Curve>(target)) return false;
             var receiving = EntityManager.GetComponentData<Curve>(target);
