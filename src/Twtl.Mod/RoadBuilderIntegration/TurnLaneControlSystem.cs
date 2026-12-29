@@ -58,6 +58,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
         private readonly Dictionary<Entity, Entity> pendingHandoffs = new Dictionary<Entity, Entity>();
         private readonly HashSet<Entity> yieldingAtDriveway = new HashSet<Entity>();
         private readonly CrossingWait<Entity> crossingWait = new CrossingWait<Entity>();
+        private readonly JunctionEntryWait<Entity> junctionWait = new();
+        private Func<Entity, Entity, bool> awaitingJunctionRoute = null!;
         private readonly List<Candidate> candidates = new List<Candidate>();
         private long nextSelectedSample;
         private Entity lastSelected, lastLane, lastChange;
@@ -66,6 +68,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
         protected override void OnCreate()
         {
             base.OnCreate();
+            awaitingJunctionRoute = AwaitingJunctionRoute;
             closure = World.GetOrCreateSystemManaged<TurnLanePathSystem>();
             cityConfiguration = World.GetOrCreateSystemManaged<CityConfigurationSystem>();
             cars = GetEntityQuery(new EntityQueryDesc
@@ -119,6 +122,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
         {
             claims.Clear();
             crossingWait.Clear();
+            junctionWait.Clear();
             closure.NativeTurns.Clear();
             pendingHandoffs.Clear();
             lastSelected = lastLane = lastChange = Entity.Null;
@@ -129,6 +133,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
         {
             yieldingAtDriveway.Clear();
             crossingWait.BeginStep();
+            junctionWait.BeginStep(awaitingJunctionRoute);
             if (closure.NativeTurns.Count > 0) ExpireNativeTurns();
             CollectTurnTraffic();
             RefreshClaims();
@@ -302,7 +307,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 }
             }
             bool wrongWay = false;
-            if (EntityManager.HasComponent<TurnLaneEntry>(connector))
+            bool junction = EntityManager.HasComponent<TurnLaneEntry>(connector);
+            if (junction)
             {
                 var entry = EntityManager.GetComponentData<TurnLaneEntry>(connector);
                 var delta = navigation[centerIndex].m_CurvePosition;
@@ -314,8 +320,10 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 // A proposed lane change is not occupancy. Ask for a new
                 // route on a reversal without braking on the through lane.
                 bool occupyingEntry = current.m_Lane == connector;
-                if ((wrongWay || occupyingEntry || current.m_ChangeLane == connector) &&
-                    RequestNewRoute(vehicle) && TrafficWindow.Enabled && wrongWay)
+                bool requested = occupyingEntry && junction
+                    ? RecoverJunctionEntry(vehicle, current, wrongWay)
+                    : (wrongWay || occupyingEntry || current.m_ChangeLane == connector) && RequestNewRoute(vehicle);
+                if (requested && TrafficWindow.Enabled && wrongWay)
                     closure.Observations.ReversePlans++;
                 if (!occupyingEntry) return;
                 // At most one anonymous route sample per observation
@@ -404,16 +412,54 @@ namespace Twtl.Mod.RoadBuilderIntegration
             }
         }
 
+        private bool AwaitingJunctionRoute(Entity vehicle, Entity entry) =>
+            EntityManager.HasComponent<CarCurrentLane>(vehicle) &&
+            EntityManager.GetComponentData<CarCurrentLane>(vehicle).m_Lane == entry &&
+            EntityManager.HasBuffer<CarNavigationLane>(vehicle) &&
+            EntityManager.GetBuffer<CarNavigationLane>(vehicle, true).Length == 0;
+
+        private bool RecoverJunctionEntry(Entity vehicle, CarCurrentLane current, bool wrongWay)
+        {
+            if (!EntityManager.HasComponent<Game.Pathfind.PathOwner>(vehicle)) return false;
+            var owner = EntityManager.GetComponentData<Game.Pathfind.PathOwner>(vehicle);
+            bool stopped = EntityManager.HasComponent<Game.Objects.Moving>(vehicle) &&
+                math.lengthsq(EntityManager.GetComponentData<Game.Objects.Moving>(vehicle).m_Velocity) < .15f * .15f;
+            bool ready = CanReplan(owner) && (owner.m_State & Game.Pathfind.PathFlags.Stuck) == 0 &&
+                (current.m_LaneFlags & Game.Vehicles.CarLaneFlags.Obsolete) == 0;
+            var action = junctionWait.Record(vehicle, current.m_Lane, stopped, ready, wrongWay);
+            if (action == EntryAction.Wait) return false;
+
+            if (action == EntryAction.Replan)
+                InvalidatePath(vehicle, owner);
+            else
+            {
+                // CS2 will discard the stale navigation, find the lane under the stopped
+                // car and replan from there. Never assign a lane or move the vehicle.
+                current.m_LaneFlags |= Game.Vehicles.CarLaneFlags.Obsolete;
+                EntityManager.SetComponentData(vehicle, current);
+            }
+            if (TrafficWindow.Enabled) Mod.Log.Info($"[TWTL-RECOVERY] junctionEntry={action}");
+            return true;
+        }
+
+        private static bool CanReplan(Game.Pathfind.PathOwner owner) =>
+            (owner.m_State & (Game.Pathfind.PathFlags.Pending | Game.Pathfind.PathFlags.Scheduled |
+                Game.Pathfind.PathFlags.Obsolete | Game.Pathfind.PathFlags.Append |
+                Game.Pathfind.PathFlags.Failed | Game.Pathfind.PathFlags.Updated)) == 0;
+
         private bool RequestNewRoute(Entity vehicle)
         {
             if (!EntityManager.HasComponent<Game.Pathfind.PathOwner>(vehicle)) return false;
             var owner = EntityManager.GetComponentData<Game.Pathfind.PathOwner>(vehicle);
-            if ((owner.m_State & (Game.Pathfind.PathFlags.Pending | Game.Pathfind.PathFlags.Scheduled |
-                Game.Pathfind.PathFlags.Obsolete | Game.Pathfind.PathFlags.Append |
-                Game.Pathfind.PathFlags.Failed | Game.Pathfind.PathFlags.Updated)) != 0) return false;
+            if (!CanReplan(owner)) return false;
+            InvalidatePath(vehicle, owner);
+            return true;
+        }
+
+        private void InvalidatePath(Entity vehicle, Game.Pathfind.PathOwner owner)
+        {
             owner.m_State |= Game.Pathfind.PathFlags.Obsolete;
             EntityManager.SetComponentData(vehicle, owner);
-            return true;
         }
 
         private void ExpireNativeTurns()

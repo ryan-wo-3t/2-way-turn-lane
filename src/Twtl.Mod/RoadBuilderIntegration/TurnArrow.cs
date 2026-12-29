@@ -192,10 +192,6 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 }
                 if (item.StartExclusive) exclusive++;
                 if (item.EndExclusive) exclusive++;
-                if (TrafficWindow.Enabled)
-                    Mod.Log.Info($"[TWTL-PAINT] edge={item.Edge} native={item.Marks.Count} " +
-                        $"dividers={lines} replacedArrows={matchedDecals.Count - lines} " +
-                        $"exclusive={item.StartExclusive}/{item.EndExclusive}");
             }
             // Removing display layers prevents future tree hits, including the
             // hit that would normally retire an already visible static decal.

@@ -138,6 +138,13 @@ Use a disposable save. Check an ordinary city after load, add the first supporte
 
 With two active roads, compare `graphPasses` with `fullPasses` during a pathfinding-only update. The changed center should refresh without a full pass. Check that the other road keeps its connectors and paint. Replace a 4 m center with a 3 m center, then remove it. Both edits should cause a full pass. Verify the remaining road still accepts turns.
 
+### Invalid junction entries
+
+1. With observation enabled, follow a car that is already on a junction entry and has no verified turn out of the center. Check the selected car's lane and route. An `invalidEntryTicks` total alone cannot identify a single vehicle.
+2. Expect one `[TWTL-RECOVERY] junctionEntry=Replan` after 64 continuous invalid updates, or immediately for a reversal. An outstanding path request must finish first.
+3. A temporarily empty route on the same connector must preserve the retry count. Once navigation returns, expect one `ReacquireLane` if the entry remains invalid for 240 consecutive stopped updates. Check whether the car leaves the connector and resumes its trip. CS2 chooses the new route. A repeated request or a disappearing car is not evidence of a successful recovery.
+4. Check a red light, a same-direction pocket queue, opposing traffic and a short driveway hold. None should trigger this recovery while the junction route is valid. Check the car behind the queue independently.
+
 ### Brookside regression
 
 1. On a test copy, place the 184 m layout and check both short junction turns. Select the vehicle itself for route inspection. A route must not hook back through the center to the opposite intersection. Confirm that the vehicle moves, ordinary traffic does not clip through it and adjacent segments stay separate.

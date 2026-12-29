@@ -7,6 +7,77 @@ internal static partial class Program
 {
     private static void RunAdmissionTests()
     {
+        Test("continuous invalid junction entry makes one request then abandons the stale lane once", () =>
+        {
+            var wait = new JunctionEntryWait<int>();
+            for (int i = 1; i <= 30000; i++)
+            {
+                wait.BeginStep();
+                var expected = i == JunctionEntryWait<int>.ReplanSteps ? EntryAction.Replan :
+                    i == JunctionEntryWait<int>.ReplanSteps + JunctionEntryWait<int>.RecoverySteps
+                        ? EntryAction.ReacquireLane : EntryAction.Wait;
+                Assert(wait.Record(1, 2, true, true, false) == expected);
+                Assert(wait.Record(1, 2, true, true, false) == EntryAction.Wait);
+            }
+        });
+        Test("empty navigation during a retry preserves the attempt but restarts the stop timer", () =>
+        {
+            var wait = new JunctionEntryWait<int>();
+            Assert(wait.Record(1, 2, true, true, true) == EntryAction.Replan);
+            for (int i = 0; i < 80; i++) wait.BeginStep((car, entry) => car == 1 && entry == 2);
+            for (int i = 1; i <= JunctionEntryWait<int>.RecoverySteps; i++)
+            {
+                wait.BeginStep((car, entry) => false);
+                Assert(wait.Record(1, 2, true, true, false) ==
+                    (i == JunctionEntryWait<int>.RecoverySteps ? EntryAction.ReacquireLane : EntryAction.Wait));
+            }
+            wait.BeginStep((car, entry) => true);
+            wait.BeginStep();
+            Assert(wait.Record(1, 2, true, true, true) == EntryAction.Wait);
+        });
+        Test("a valid route, different vehicle or different entry cannot inherit a hold", () =>
+        {
+            var wait = new JunctionEntryWait<int>();
+            for (int i = 1; i < JunctionEntryWait<int>.ReplanSteps; i++)
+            {
+                wait.BeginStep();
+                Assert(wait.Record(1, 2, true, true, false) == EntryAction.Wait);
+            }
+            wait.BeginStep();
+            Assert(wait.Record(1, 3, true, true, false) == EntryAction.Wait);
+            Assert(wait.Record(2, 2, true, true, false) == EntryAction.Wait);
+            wait.BeginStep();
+            Assert(wait.Record(1, 2, true, true, false) == EntryAction.Wait);
+            wait.Clear();
+            Assert(wait.Record(1, 2, true, true, true) == EntryAction.Replan);
+        });
+        Test("a pending path delays the first retry and does not count as a failed retry", () =>
+        {
+            var wait = new JunctionEntryWait<int>();
+            for (int i = 0; i < JunctionEntryWait<int>.RecoverySteps * 2; i++)
+            {
+                wait.BeginStep();
+                Assert(wait.Record(1, 2, true, false, false) == EntryAction.Wait);
+            }
+            wait.BeginStep();
+            Assert(wait.Record(1, 2, true, true, false) == EntryAction.Replan);
+            wait.BeginStep();
+            Assert(wait.Record(1, 2, true, true, false) == EntryAction.Wait);
+        });
+        Test("never reset a moving car or interrupt a pending path", () =>
+        {
+            var wait = new JunctionEntryWait<int>();
+            Assert(wait.Record(1, 2, false, true, true) == EntryAction.Replan);
+            for (int i = 0; i < JunctionEntryWait<int>.RecoverySteps * 2; i++)
+            {
+                wait.BeginStep();
+                bool moving = i == JunctionEntryWait<int>.RecoverySteps - 1;
+                Assert(wait.Record(1, 2, !moving, i < JunctionEntryWait<int>.RecoverySteps + 1, false)
+                    == EntryAction.Wait);
+            }
+            wait.BeginStep();
+            Assert(wait.Record(1, 2, true, true, false) == EntryAction.ReacquireLane);
+        });
         Test("through traffic, overtaking, unknown movements denied", () =>
         {
             foreach (var purpose in new[] { MovementPurpose.Through, MovementPurpose.Overtake, MovementPurpose.Unknown })
