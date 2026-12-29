@@ -1,8 +1,34 @@
 # Road Builder integration
 
-> Historical research record. The active Road Builder section, routing adapter, and traffic controller are described in [ARCHITECTURE.md](ARCHITECTURE.md); current gaps are in [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md). Names and options below may refer to removed experiments.
+## Integration review for the 3 m and 4 m lane
 
-## Current upstream checks, 2026-12-01
+Road Builder already [supports lane groups supplied by other mods](https://github.com/JadHajjar/RoadBuilder-CSII/blob/ceae1d9b1163825f1511a790c2b0b9c97588a948/README.md#making-custom-lanes). The current add-on uses that interface. A built-in TWTL would also need an owner for traffic control, road edits and rendering throughout the life of a city.
+
+| Evidence | Scope |
+| --- | --- |
+| Staged TWTL assembly | References Road Builder 0.8.2.0, matching the installed DLL. |
+| [Upstream source at ceae1d9](https://github.com/JadHajjar/RoadBuilder-CSII/blob/ceae1d9b1163825f1511a790c2b0b9c97588a948/RoadBuilder/RoadBuilder.csproj#L6-L10) | TWTL compiled and passed Unity postprocessing against the [0.8.1.0 reference assembly](LOCAL_BUILD.md#checking-the-public-road-builder-api) with zero warnings and errors. Runtime behavior remains untested on this revision. |
+| Earlier checkout at 5f4b1ab | 0.8.0. Kept below for reproducing the original research. |
+
+[TurnLanePrefabSystem](../src/Twtl.Mod/RoadBuilderIntegration/TurnLanePrefabSystem.cs) registers two sections and one width option. Road Builder [discovers new prefabs and links sections by group name](https://github.com/JadHajjar/RoadBuilder-CSII/blob/ceae1d9b1163825f1511a790c2b0b9c97588a948/RoadBuilder/Systems/RoadBuilderNetSectionsSystem.cs#L39-L146). Keep the group name `TWTL Shared Turn Lane`, option `Lane Width`, values `3m` and `4m`, and both section names stable. Older roads reference `TWTL VIRTUAL-LANE GRAPH TEST 3m` directly. A built-in implementation would need to avoid duplicate registration when the add-on is present.
+
+[Mod.cs](../src/Twtl.Mod/Mod.cs) schedules the path system around graph updates, driveway routing before navigation, and admission control before movement. It also schedules paint updates and excludes temporary markings during serialization. A palette-only port would expose a two-way car lane without the turn restrictions. Keep lane availability tied to the controller. Before proposing a built-in version, agree with the maintainers on who owns those systems and how existing roads migrate. The current source review found no missing Road Builder API for the width picker.
+
+### What belongs in Road Builder
+
+The smallest useful upstream change would let a lane provider explain an invalid placement in the road editor. For example, a 3 m lane can be a valid asset even when the player places it between two lanes going the same way. Road Builder's [lane setup validator](https://github.com/JadHajjar/RoadBuilder-CSII/blob/ceae1d9b1163825f1511a790c2b0b9c97588a948/RoadBuilder/Utilities/LaneSetupValidator.cs#L48-L76) inspects a section or group. TWTL's [road validator](../src/Twtl.Core/RoadValidation.cs) checks the ordered cross-section. Keep the latter check at runtime even if the editor can warn players earlier.
+
+The [configuration update event](https://github.com/JadHajjar/RoadBuilder-CSII/blob/ceae1d9b1163825f1511a790c2b0b9c97588a948/RoadBuilder/Systems/RoadBuilderSystem.cs#L448-L455) supplies no placed road or lane identities. It cannot by itself tell TWTL which connectors to retire after an edit. Keep graph updates, conflict checks and vehicle control in the add-on unless the maintainers agree to own them.
+
+### Remaining live checks
+
+Compare the installed and staged builds in the same city at 1× after warm-up. Check [paint, queues and road replacements](TEST_PLAN.md#shared-lane-paint-and-junction-queues), inspect actual driveway entries and merges, and compare [controller and graph timings](TEST_PLAN.md#traffic-observation-checks). Test removing the add-on and reloading on a disposable save. Offline tests cannot establish any of these live results.
+
+## Historical research
+
+The remaining notes describe earlier experiments. See [architecture](ARCHITECTURE.md) and [known limitations](KNOWN_LIMITATIONS.md) for current behavior.
+
+## Upstream checks, 2026-12-01
 
 - The [Road Builder README](https://github.com/JadHajjar/RoadBuilder-CSII#good-to-know) says saved custom lanes are identified by prefab and option names, and an even lane count receives a built-in empty median. This supports retaining the old TWTL section name for Bonham and excluding even-count layouts from the current narrow adapter. It does not prove the runtime graph or traffic rules.
 - The [Traffic mod README](https://github.com/Margera/Traffic-cs#compatibility-with-other-modifications) reports that selecting a road in Road Builder resets Traffic's custom priorities and lane connections. This is a possible interaction for any future Traffic compatibility work; TWTL has not been tested with that mod.

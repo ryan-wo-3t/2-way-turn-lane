@@ -64,8 +64,6 @@ namespace Twtl.Mod.RoadBuilderIntegration
 
     public partial class TurnLanePathSystem
     {
-        private readonly HashSet<Entity> pendingArrows = new HashSet<Entity>();
-
         private readonly HashSet<Entity> changedPaintEdges = new HashSet<Entity>();
         private readonly HashSet<Entity> matchedDecals = new HashSet<Entity>();
         private readonly List<Entity> staleDecals = new List<Entity>();
@@ -86,31 +84,22 @@ namespace Twtl.Mod.RoadBuilderIntegration
             {
                 var prefabs = World.GetExistingSystemManaged<PrefabSystem>();
                 IndexMarkings(prefabs);
-                foreach (var lane in pendingArrows)
+                foreach (var change in pendingPaint)
                 {
+                    Entity lane = change.Key;
+                    var item = change.Value;
                     RetirePaint(lane);
-                    if (!centerLanes.Contains(lane) || !EntityManager.HasComponent<Owner>(lane) ||
+                    if (item == null || !centerLanes.Contains(lane) || !EntityManager.HasComponent<Owner>(lane) ||
                         EntityManager.HasComponent<Deleted>(lane) ||
                         !EntityManager.HasComponent<Game.Net.Curve>(lane)) continue;
-                    var edge = EntityManager.GetComponentData<Owner>(lane).m_Owner;
                     var prefab = EntityManager.GetComponentData<PrefabRef>(lane);
-                    var start = new EntryKey(lane, true);
-                    var end = new EntryKey(lane, false);
-                    var item = new PaintedLane
-                    {
-                        Curve = EntityManager.GetComponentData<Game.Net.Curve>(lane),
-                        Center = lane,
-                        Edge = edge,
-                        Width = prefabs.TryGetSpecificPrefab<NetLanePrefab>(prefab, out var physical)
-                            && physical.name == TurnLanePrefabSystem.WideLane ? 4f : 3f,
-                        Start = wantedEntries.Contains(start), End = wantedEntries.Contains(end),
-                        LeftHand = cityConfiguration.leftHandTraffic,
-                        StartExclusive = exclusivePockets.Contains(start),
-                        EndExclusive = exclusivePockets.Contains(end)
-                    };
+                    item.Curve = EntityManager.GetComponentData<Game.Net.Curve>(lane);
+                    item.Edge = EntityManager.GetComponentData<Owner>(lane).m_Owner;
+                    item.Width = prefabs.TryGetSpecificPrefab<NetLanePrefab>(prefab, out var physical)
+                        && physical.name == TurnLanePrefabSystem.WideLane ? 4f : 3f;
                     paint[lane] = item;
                     BuildPaint(item);
-                    changedPaintEdges.Add(edge);
+                    changedPaintEdges.Add(item.Edge);
                     if (paintReviewDelay == 0) paintReviewDelay = 120;
                 }
             }
@@ -120,7 +109,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 ClearPaint();
                 Mod.Log.Warn("[TWTL-PAINT] Disabled surface paint: " + error.Message);
             }
-            finally { pendingArrows.Clear(); }
+            finally { pendingPaint.Clear(); }
         }
 
         // A paint provider can replace its decals long after the road graph settles.

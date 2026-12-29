@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 
-namespace Twtl.Core
+namespace Twtl.Core.Tests.Models
 {
     public enum TraceLaneKind { Unknown, Ordinary, SharedCenter, Junction, RoadsideConnection, Parking }
     public enum TraceResult { Incomplete, ThroughOrMerge, JunctionTurn, PossibleRoadsideTurn, TooLong }

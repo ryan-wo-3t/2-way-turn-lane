@@ -26,7 +26,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
             internal readonly List<Entity> Marks = new List<Entity>();
         }
 
-        private readonly Dictionary<Entity, PaintedLane> paint = new Dictionary<Entity, PaintedLane>();
+        private readonly Dictionary<Entity, PaintedLane> paint = new();
+        private readonly Dictionary<Entity, PaintedLane?> pendingPaint = new();
         private readonly Dictionary<string, Entity> markingPrefabs = new Dictionary<string, Entity>();
         private readonly HashSet<Entity> yellowDividers = new HashSet<Entity>();
         private const string YellowLine = "NA Car Center Line - Single Lane";
@@ -37,7 +38,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
         {
             foreach (var lane in paint.Values) RemovePaint(lane);
             paint.Clear();
-            pendingArrows.Clear();
+            pendingPaint.Clear();
             changedPaintEdges.Clear();
             paintReviewDelay = 0;
             yellowDividers.Clear();
@@ -67,9 +68,23 @@ namespace Twtl.Mod.RoadBuilderIntegration
             // A lane may lose its shared role without being destroyed.
             // Queue those removals with the replacements for Modification5.
             foreach (var lane in paint.Keys)
-                if (!centerLanes.Contains(lane)) pendingArrows.Add(lane);
-            foreach (var lane in touchedCenters) pendingArrows.Add(lane);
-            if (pendingArrows.Count != 0) World.GetExistingSystemManaged<TurnArrowSystem>().Schedule(this);
+                if (!centerLanes.Contains(lane)) pendingPaint[lane] = null;
+
+            // Rendering runs later. A second graph refresh can clear the turn decisions
+            // for a different road before its markings have been applied.
+            foreach (var lane in touchedCenters)
+            {
+                pendingPaint[lane] = new PaintedLane
+                {
+                    Center = lane,
+                    LeftHand = cityConfiguration.leftHandTraffic,
+                    Start = wantedEntries.Contains((lane, true)),
+                    End = wantedEntries.Contains((lane, false)),
+                    StartExclusive = exclusivePockets.Contains((lane, true)),
+                    EndExclusive = exclusivePockets.Contains((lane, false))
+                };
+            }
+            if (pendingPaint.Count != 0) World.GetExistingSystemManaged<TurnArrowSystem>().Schedule(this);
         }
 
         // Resolve by prefab name once per city. The lane and object archetypes

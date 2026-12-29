@@ -1,6 +1,6 @@
 using System;
 
-namespace Twtl.Core
+namespace Twtl.Core.Tests.Models
 {
     public readonly struct Position3
     {

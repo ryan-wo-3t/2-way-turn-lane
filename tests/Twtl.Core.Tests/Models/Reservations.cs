@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 
-namespace Twtl.Core
+namespace Twtl.Core.Tests.Models
 {
     public enum ReservationState { Held, Occupied, Recovering }
 

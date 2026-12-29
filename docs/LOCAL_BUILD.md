@@ -8,7 +8,9 @@ Use a disposable city and disable any subscribed copy of this development mod. N
 2. Install the official CS2 Modding Toolchain through the game's options. Keep its `CSII_TOOLPATH`, managed-path and postprocessor environment configuration. Open a fresh PowerShell after installation.
 3. Install .NET SDK 8. The verified official imports target **net48**; reference assemblies restore through NuGet. The official postprocessor separately requires a .NET 6 runtime. SDK 8 alone does not satisfy it. An isolated runtime can live under ignored `work/dotnet6`; Build-Local.ps1 uses it if present or accepts `-RuntimeRoot`.
 4. Let the matching licensed Unity Editor finish importing/compiling the official Unity mod project. Both `Library/ScriptAssemblies/Unity.Entities.CodeGen.dll` and `Unity.Burst.dll` must exist. A green project-install check alone did not establish this on the owner's machine.
-5. Use the installed Road Builder DLL or build Road Builder at the exact inspected commit. The installed 0.8.0.0 DLL was used for the verified 1.7.0f1 build. A source build may also require Node/npm for its UI. Do not commit dependency DLLs.
+5. Use the installed Road Builder DLL for local play. The staged cleanup build references 0.8.2.0. See the [integration review](ROAD_BUILDER_INTEGRATION.md) for the separately inspected upstream revision. A source build may also require Node/npm for its UI. Do not commit dependency DLLs.
+
+## Offline tests
 
 ```powershell
 git clone https://github.com/ryan-wo-3t/2-way-turn-lane.git
@@ -20,14 +22,27 @@ dotnet run --project tests/Twtl.Core.Tests -c Release --no-build
 dotnet run --project tests/Twtl.Core.Tests -c Release --no-build -- --experiment
 ```
 
-To optionally build Road Builder from source in a separate checkout:
+## Checking the public Road Builder API
+
+Road Builder's [public source omits KEYS.cs](https://github.com/JadHajjar/RoadBuilder-CSII/blob/ceae1d9b1163825f1511a790c2b0b9c97588a948/.gitignore#L365), which its online service uses. The C# compiler can emit the assembly's public signatures without compiling those method bodies. This checks API compatibility only. Never deploy the reference DLL or use it for a playtest.
+
+Run these PowerShell commands from an isolated copy of TWTL. Keep Road Builder in a separate sibling directory so it does not inherit this project's build settings. The wrapper stages a TWTL build inside the copy. Use the installed dependency for regular builds.
 
 ```powershell
-git clone https://github.com/JadHajjar/RoadBuilder-CSII.git
-git -C RoadBuilder-CSII checkout 5f4b1ab5d1a5ce4f8d05e4fc89c354f3a1d53485
-# Follow Road Builder's prerequisites and UI build instructions, then:
-dotnet build RoadBuilder-CSII/RoadBuilder/RoadBuilder.csproj -c Release
+git clone https://github.com/JadHajjar/RoadBuilder-CSII.git ../RoadBuilder-CSII
+if ($LASTEXITCODE) { throw "Road Builder clone failed" }
+git -C ../RoadBuilder-CSII checkout --detach ceae1d9b1163825f1511a790c2b0b9c97588a948
+if ($LASTEXITCODE) { throw "Road Builder checkout failed" }
+$rb = (Resolve-Path ../RoadBuilder-CSII/RoadBuilder).Path
+dotnet msbuild "$rb/RoadBuilder.csproj" -restore -target:Compile -p:Configuration=Release `
+    -p:ProduceOnlyReferenceAssembly=true -p:ProduceReferenceAssembly=false -p:DebugType=none
+if ($LASTEXITCODE) { throw "Road Builder reference build failed" }
+$reference = "$rb/obj/Release/net48/RoadBuilder.dll"
+[Reflection.AssemblyName]::GetAssemblyName($reference).FullName
+./scripts/Build-Local.ps1 -RoadBuilderAssembly $reference
 ```
+
+## Local game build
 
 The local wrapper discovers the official toolchain through saved user environment variables or the current process environment and requires exactly one installed RoadBuilder.dll candidate, or an explicit path:
 

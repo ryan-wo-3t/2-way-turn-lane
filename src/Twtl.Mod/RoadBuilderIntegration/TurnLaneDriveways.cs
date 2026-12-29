@@ -38,16 +38,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
             return !IsBuildingOwned(owner);
         }
 
-        private bool StreetLane(Entity lane)
-        {
-            if (!EntityManager.HasComponent<EdgeLane>(lane) || !EntityManager.HasComponent<Lane>(lane) ||
-                !EntityManager.HasComponent<Game.Net.CarLane>(lane) ||
-                !EntityManager.HasComponent<Curve>(lane) || EntityManager.HasComponent<Deleted>(lane) ||
-                EntityManager.HasComponent<Game.Tools.Temp>(lane) || !SupportsCars(lane)) return false;
-            var car = EntityManager.GetComponentData<Game.Net.CarLane>(lane);
-            return (car.m_Flags & (CarLaneFlags.Forbidden | CarLaneFlags.Roundabout |
-                CarLaneFlags.SideConnection | CarLaneFlags.Twoway)) == 0;
-        }
+        private bool StreetLane(Entity lane) =>
+            EntityManager.HasComponent<Lane>(lane) && !EntityManager.HasComponent<Game.Tools.Temp>(lane) && IsOrdinaryCarLane(lane);
 
         private Entity AttachedStreet(Entity edge, PathNode node)
         {
@@ -226,7 +218,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     a, ta, out Curve approach) ||
                 !FitDriveway(b, tb, departing ? point : join, departing ? tangent : sideTangent,
                     out Curve exitCurve)) return RejectDrivewayGeometry();
-            var key = new RoadsideKey(center, access);
+            var key = (center, access);
             var centerLane = EntityManager.GetComponentData<Lane>(center);
             var tail = new Curve { m_Bezier = MathUtils.Cut(curve,
                 departing ? new float2(0f, sideT) : new float2(sideT, 1f)) };
@@ -259,7 +251,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
         // Native SideConnection lanes are Unsafe, so the graph normally cannot
         // branch midway along them. Give the property quarter its own endpoint
         // without editing the original turn or changing its access permissions.
-        private Entity EnsureDrivewayEnd(RoadsideKey key, Entity edge, Lane side, Curve curve, bool departing)
+        private Entity EnsureDrivewayEnd((Entity Center, Entity Destination) key, Entity edge, Lane side, Curve curve, bool departing)
         {
             var prefab = EntityManager.GetComponentData<PrefabRef>(key.Destination);
             var car = EntityManager.GetComponentData<Game.Net.CarLane>(key.Destination);
@@ -268,17 +260,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
             if (!knownDrivewayEnds.TryGetValue(key, out Entity end) ||
                 !EntityManager.Exists(end) || EntityManager.HasComponent<Deleted>(end))
             {
-                end = EntityManager.CreateEntity();
-                EntityManager.AddComponentData(end, prefab);
-                EntityManager.AddComponentData(end, new Owner { m_Owner = edge });
-                EntityManager.AddComponentData(end, default(NodeLane));
-                EntityManager.AddComponentData(end, default(Lane));
-                EntityManager.AddComponentData(end, default(TurnLaneDrivewayEnd));
-                EntityManager.AddComponentData(end, default(Curve));
-                EntityManager.AddComponentData(end, default(Game.Net.CarLane));
-                EntityManager.AddComponent<Created>(end);
-                knownDrivewayEnds[key] = end;
-                pendingGraph = true;
+                end = CreateConnector(knownDrivewayEnds, key, edge, prefab, default(TurnLaneDrivewayEnd));
             }
             else
             {
@@ -303,9 +285,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
             });
             EntityManager.SetComponentData(end, curve);
             EntityManager.SetComponentData(end, car);
-            if (!EntityManager.HasComponent<Created>(end) && !EntityManager.HasComponent<Updated>(end) &&
-                !EntityManager.HasComponent<PathfindUpdated>(end))
-                EntityManager.AddComponent<PathfindUpdated>(end);
+            MarkPathChanged(end);
             EnsureSubLane(edge, end, key.Center);
             return end;
         }

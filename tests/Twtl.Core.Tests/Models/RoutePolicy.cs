@@ -1,6 +1,6 @@
 using System;
 
-namespace Twtl.Core
+namespace Twtl.Core.Tests.Models
 {
     public enum MovementPurpose { Unknown, Through, Overtake, RoadsideTurn, PropertyExitMerge }
     public enum RecoveryAction { FollowPlannedTurn, PlanExit, SeekGap, SlowOrStop }

@@ -1,10 +1,12 @@
 # Architecture and invariants
 
-This page describes the active code as of 2026-12-26. See [known limitations](KNOWN_LIMITATIONS.md) for what has been verified in the game.
+See [known limitations](KNOWN_LIMITATIONS.md) for what has been verified in the game.
 
 ## Boundaries
 
-`src/Twtl.Core` is a netstandard2.0 library of engine-independent road validation, turn policy, geometry, reservations, gap advice, and transition calculations. `src/Twtl.Mod` is the net48 CS2 adapter. It references the installed CS2 1.7.0f1 and Road Builder 0.8.0.0 assemblies through the official local build imports. The adapter does not call every core planning class yet. The core's `VALID` result is not a game traffic permission.
+`src/Twtl.Core` contains engine-independent rules for road validation, junctions, driveways, queueing and paint. The net48 CS2 adapter in `src/Twtl.Mod` owns the live lane graph and vehicle claims. It references CS2 and Road Builder through the official local build imports.
+
+The early reservation simulator, gap predictor, route policies and reverse-curve model live in `tests/Twtl.Core.Tests/Models`. They run in offline experiments only. Their results do not establish how CS2 vehicles move.
 
 ```mermaid
 flowchart LR
@@ -72,9 +74,11 @@ Claims are stored per physical center entity as intervals in metres, padded by 3
 
 ## Lifecycle and performance
 
-The path system snapshots shared edges, lane endpoints, junctions, access nodes and parking links. City loads, pending graph retries, removed centers or destinations and relevant structural changes trigger a full refresh. A pathfinding update to an existing center can use the changed-lane set. Unrelated junction changes and availability updates to unchanged parking links skip the rebuild. A refresh still checks all center endpoints and builds the parking index on demand for the first affected center. Connector retirement and direct-turn restoration run even when the last center disappears.
+The path system indexes shared edges, lane endpoints and junctions in one pass over the road lanes. City loads, pending graph retries, removed centers or destinations and relevant structural changes trigger a full refresh. Connector retirement and direct-turn restoration run even when the last center disappears.
 
-After a completed scan finds no drivable centers in the current city, the controller clears stale claims and skips both vehicle arrays. A city change, incomplete scan or pending graph retry keeps normal control available. Any detected drivable center counts, even if closed to new traffic. With centers present the controller still scans cars each simulation update using managed dictionaries. Use a disposable city for development builds. See [traffic observation checks](TEST_PLAN.md#traffic-observation-checks).
+When only pathfinding data changes on known centers, the system revalidates those centers and reuses the existing endpoint index. A failed check triggers a full refresh. Unrelated junction changes and availability updates to unchanged parking links skip the rebuild. Both full and partial refreshes still build the parking index once if they have any centers to prepare.
+
+After a completed scan finds no drivable centers in the current city, the controller clears stale claims and skips the vehicle scan. A city change, incomplete scan or pending graph retry keeps normal control available. Any detected drivable center counts, even if closed to new traffic. With centers present the controller scans vehicle chunks once per simulation update to collect occupants and approaching cars. It then reconciles occupants before granting new entries. See [traffic observation checks](TEST_PLAN.md#traffic-observation-checks).
 
 The optional observation window reports filter time separately. Graph time includes parking time. Compare graph passes, full passes and index builds per second alongside controller scans and frame rate. Check that editing a connected property, removing a shared segment and changing an intersection refresh the affected routes.
 

@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 
-namespace Twtl.Core
+namespace Twtl.Core.Tests.Models
 {
     /// <summary>Positions and speeds projected onto the receiving lane's travel axis (forward positive).</summary>
     public sealed class LaneVehicle
@@ -53,7 +53,8 @@ namespace Twtl.Core
             if (ego.Speed > speedCap || !corridorAheadReserved)
                 return new MergePlan(false, 0, 0, -Math.Min(maxDeceleration, ego.Speed / horizon));
             var ordered = neighbours.OrderBy(x => x.Position + x.Speed * horizon).ThenBy(x => x.Id).ToArray();
-            var plans = new List<(MergePlan Plan, double Cost)>();
+            MergePlan? best = null;
+            double bestCost = double.PositiveInfinity;
             // Bounded candidate set controls acceleration, coasting and yielding. No direct speed mutation.
             var accelerations = new[] { -Math.Min(maxDeceleration, ego.Speed / horizon), 0,
                 Math.Min(maxAcceleration, (speedCap - ego.Speed) / horizon) }.Distinct();
@@ -85,14 +86,19 @@ namespace Twtl.Core
                     if (minimum < body + clearance) { safe = false; break; }
                 }
                 if (!safe) continue;
-                var plan = new MergePlan(true, rear?.Id ?? 0, front?.Id ?? 0, acceleration);
+                long rearId = rear?.Id ?? 0;
+                long frontId = front?.Id ?? 0;
                 double cost = Math.Abs(acceleration);
                 if (previous != null && previous.GapAvailable &&
-                    (previous.RearId != plan.RearId || previous.FrontId != plan.FrontId)) cost += hysteresis;
-                plans.Add((plan, cost));
+                    (previous.RearId != rearId || previous.FrontId != frontId)) cost += hysteresis;
+                if (best == null || cost < bestCost ||
+                    (cost == bestCost && acceleration < best.SuggestedAcceleration))
+                {
+                    best = new MergePlan(true, rearId, frontId, acceleration);
+                    bestCost = cost;
+                }
             }
-            return plans.OrderBy(x => x.Cost).ThenBy(x => x.Plan.SuggestedAcceleration).Select(x => x.Plan).FirstOrDefault()
-                ?? new MergePlan(false, 0, 0, -Math.Min(maxDeceleration, ego.Speed / horizon));
+            return best ?? new MergePlan(false, 0, 0, -Math.Min(maxDeceleration, ego.Speed / horizon));
         }
     }
 }
