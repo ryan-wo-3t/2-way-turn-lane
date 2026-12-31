@@ -25,7 +25,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
             if (turn.Departing || turn.AttachedRoad == Entity.Null || turn.Center != nav[centerIndex].m_Lane ||
                 !closure.SameLane(current.m_Lane, turn.Source) ||
                 current.m_CurvePosition.x <= link.m_StartPosition ||
-                !MatchesDriveway(turn, connector, nav, centerIndex)) return;
+                !MatchesDriveway(turn, connector, nav, centerIndex, out _)) return;
             var road = EntityManager.GetComponentData<Curve>(current.m_Lane);
             var position = EntityManager.GetComponentData<Game.Objects.Transform>(vehicle).m_Position;
             MathUtils.Distance(road.m_Bezier, position, out float station);
@@ -78,7 +78,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     (flags & Game.Vehicles.CarLaneFlags.GroupTarget) != 0, speed)) return false;
             if (EntityManager.HasComponent<TurnLaneRoadsideEntry>(connector) &&
                 !MatchesDriveway(EntityManager.GetComponentData<TurnLaneRoadsideEntry>(connector),
-                    connector, nav, centerIndex)) return false;
+                    connector, nav, centerIndex, out _)) return false;
             EntityManager.GetBuffer<CarNavigationLane>(vehicle).Insert(at, new CarNavigationLane
             {
                 m_Lane = inside,
@@ -126,8 +126,18 @@ namespace Twtl.Mod.RoadBuilderIntegration
             var moving = EntityManager.GetComponentData<Game.Objects.Moving>(vehicle);
             if (!DrivewayRoute.MissedInsideLane(remaining, math.length(moving.m_Velocity),
                 current.m_ChangeLane == inside)) return true;
+            if (ContinuePast(vehicle, current, moving, link.m_StartPosition) && TrafficWindow.Enabled)
+                closure.Observations.MissedEntries++;
+            return true;
+        }
+
+        // Start the replacement path beyond the branch. Marking a path
+        // obsolete at the stop point alone can select the same turn again.
+        private bool ContinuePast(Entity vehicle, CarCurrentLane current, Game.Objects.Moving moving,
+            float branch)
+        {
             var prefab = EntityManager.GetComponentData<Game.Prefabs.PrefabRef>(vehicle).m_Prefab;
-            if (!EntityManager.HasComponent<Game.Prefabs.CarData>(prefab) || !RequestNewRoute(vehicle)) return true;
+            if (!EntityManager.HasComponent<Game.Prefabs.CarData>(prefab) || !RequestNewRoute(vehicle)) return false;
             var nav = EntityManager.GetBuffer<CarNavigationLane>(vehicle);
             nav.Clear();
             current.m_CurvePosition.z = 1f;
@@ -138,20 +148,21 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 false, ref current, nav, ref cars, ref pedestrians, ref curves);
             float length = curves[current.m_Lane].m_Length;
             current.m_CurvePosition.z = math.max(current.m_CurvePosition.z,
-                math.saturate(link.m_StartPosition + 3f / math.max(1f, length)));
+                math.saturate(branch + 3f / math.max(1f, length)));
             EntityManager.SetComponentData(vehicle, current);
-            if (TrafficWindow.Enabled) closure.Observations.MissedEntries++;
             return true;
         }
 
         private bool MatchesDriveway(TurnLaneRoadsideEntry movement, Entity entry,
-            DynamicBuffer<CarNavigationLane> nav, int index)
+            DynamicBuffer<CarNavigationLane> nav, int index, out Entity departureTarget)
         {
+            departureTarget = Entity.Null;
             if (!closure.FindDrivewayExit(movement, out Entity exit) ||
                 !EntityManager.HasComponent<LaneConnection>(entry)) return false;
             int i = index;
             while (i < nav.Length && nav[i].m_Lane == movement.Center) i++;
             if (i == nav.Length || nav[i].m_Lane != exit) return false;
+            if (movement.Departing && i + 1 < nav.Length) departureTarget = nav[i + 1].m_Lane;
             var a = EntityManager.GetComponentData<LaneConnection>(entry);
             var b = EntityManager.GetComponentData<LaneConnection>(exit);
             return math.abs(nav[index].m_CurvePosition.x - a.m_EndPosition) < .002f &&
@@ -238,6 +249,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
             if (!EntityManager.HasComponent<Curve>(target)) return false;
             var receiving = EntityManager.GetComponentData<Curve>(target);
             if (!GapOnLane(vehicle, target, merge.m_EndPosition * receiving.m_Length)) return true;
+            CheckShortTurn(vehicle, nav, i + 1, (1f - merge.m_EndPosition) * receiving.m_Length);
             // Cars approaching the same merge may still be on the previous
             // half of the edge. Include that half in the rear gap.
             if (!EntityManager.HasBuffer<Game.Net.SubLane>(turn.Edge)) return false;
@@ -297,6 +309,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     ? math.length(EntityManager.GetComponentData<Game.Objects.Moving>(other).m_Velocity) : 0;
                 if (DrivewayRoute.MergeGap(math.cmin(positions), math.cmax(positions), speed,
                     (float)options.StandstillClearance, (float)options.ReactionSeconds)) continue;
+                if (gridlockStep == 0) turnBlockers[vehicle] = other;
                 return false;
             }
             return true;

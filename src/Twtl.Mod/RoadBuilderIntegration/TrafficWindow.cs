@@ -10,6 +10,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
         private long nextSample;
         private long controllerTicks, maxControllerTicks, parkingTicks, maxParkingTicks;
         private long filterTicks, graphTicks, maxGraphTicks;
+        internal long IndexTicks, RoadsideTicks, PaintQueueTicks;
+        internal int JunctionChanges, ParkingChanges;
         private int filtered, graphPasses, fullPasses, sharedEdges;
         internal int Scans { get; private set; }
         internal int Skipped { get; private set; }
@@ -43,6 +45,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
             SplitRejected = SpecialRejected = BlockedRejected = PropertyRejected = 0;
             controllerTicks = maxControllerTicks = parkingTicks = maxParkingTicks = 0;
             filterTicks = graphTicks = maxGraphTicks = 0;
+            IndexTicks = RoadsideTicks = PaintQueueTicks = 0;
+            JunctionChanges = ParkingChanges = 0;
             filtered = graphPasses = fullPasses = 0;
         }
 
@@ -100,6 +104,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
             $"insideRequests={InsideRequests} sharedEdges={sharedEdges} filtered={filtered} " +
             $"filterMs={Milliseconds(filterTicks):F2} graphPasses={graphPasses} fullPasses={fullPasses} " +
             $"graphMs={Milliseconds(graphTicks):F2} maxGraphMs={Milliseconds(maxGraphTicks):F2} " +
+            $"junctionChanges={JunctionChanges} parkingChanges={ParkingChanges} indexMs={Milliseconds(IndexTicks):F2} " +
+            $"roadsideMs={Milliseconds(RoadsideTicks):F2} paintQueueMs={Milliseconds(PaintQueueTicks):F2} " +
             $"crossingReplans={CrossingReplans} missedEntryReplans={MissedEntries}";
     }
 }

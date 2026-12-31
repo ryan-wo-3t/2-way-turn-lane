@@ -81,7 +81,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
         private readonly HashSet<Entity> centerEdges = new();
         private readonly HashSet<Entity> centerJunctions = new();
         private readonly HashSet<int> accessNodes = new();
-        private readonly Dictionary<Entity, LaneConnection> parkingLinks = new();
+        private readonly Dictionary<Entity, ParkingLink> parkingLinks = new();
         private readonly HashSet<Entity> centerLanes = new();
         internal bool HasCenterSnapshot(Entity city) =>
             city != Entity.Null && city == snapshotCity && city == lastCity && !fullScanPending;
@@ -195,9 +195,14 @@ namespace Twtl.Mod.RoadBuilderIntegration
             {
                 long graphStart = TrafficWindow.Enabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
                 RefreshGraph(city, scannedAll);
+                long paintStart = TrafficWindow.Enabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
                 RefreshPaint();
-                if (TrafficWindow.Enabled) Observations.RecordGraph(
-                    System.Diagnostics.Stopwatch.GetTimestamp() - graphStart, scannedAll, centerEdges.Count);
+                if (TrafficWindow.Enabled)
+                {
+                    long end = System.Diagnostics.Stopwatch.GetTimestamp();
+                    Observations.PaintQueueTicks += end - paintStart;
+                    Observations.RecordGraph(end - graphStart, scannedAll, centerEdges.Count);
+                }
             }
             // Opening the tool does not necessarily rebuild the road.
             try { traffic?.ExposeSources(connectorEnds); }
@@ -239,8 +244,16 @@ namespace Twtl.Mod.RoadBuilderIntegration
 
             if (centerEdges.Count > 0)
             {
-                if (!changedJunctionLanes.IsEmptyIgnoreFilter && JunctionChanged()) return true;
-                if (!changedParkingLanes.IsEmptyIgnoreFilter && ParkingChanged()) return true;
+                if (!changedJunctionLanes.IsEmptyIgnoreFilter && JunctionChanged())
+                {
+                    if (TrafficWindow.Enabled) Observations.JunctionChanges++;
+                    return true;
+                }
+                if (!changedParkingLanes.IsEmptyIgnoreFilter && ParkingChanged())
+                {
+                    if (TrafficWindow.Enabled) Observations.ParkingChanges++;
+                    return true;
+                }
             }
             if (changedLanes.IsEmptyIgnoreFilter) return false;
             // Only pathfinding data changed on a known center? Reuse the existing
@@ -296,20 +309,10 @@ namespace Twtl.Mod.RoadBuilderIntegration
             foreach (var parking in changes)
             {
                 var link = EntityManager.GetComponentData<LaneConnection>(parking);
-                if (parkingLinks.TryGetValue(parking, out var old))
-                {
-                    // A pathfinding-only update on an unchanged stall doesn't
-                    // move its driveway. Leave availability to the base game.
-                    if (link.m_StartLane != old.m_StartLane || link.m_StartPosition != old.m_StartPosition ||
-                        EntityManager.HasComponent<Updated>(parking) ||
-                        EntityManager.HasComponent<Created>(parking)) return true;
-                    continue;
-                }
-                Entity lane = link.m_StartLane;
-                if (!EntityManager.HasComponent<Owner>(lane)) continue;
-                Entity owner = EntityManager.GetComponentData<Owner>(lane).m_Owner;
-                if (centerEdges.Contains(owner) || (EntityManager.HasComponent<Lane>(lane) &&
-                    TouchesAccess(EntityManager.GetComponentData<Lane>(lane)))) return true;
+                bool indexed = parkingLinks.TryGetValue(parking, out var old);
+                bool relevant = TryParkingSource(link.m_StartLane, out var owner, out _, out var path);
+                if (indexed != relevant) return true;
+                if (indexed && !old.Matches(new ParkingLink(EntityManager, parking, link, owner, path))) return true;
             }
             return false;
         }
@@ -374,6 +377,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
             wantedDirectGates.Clear();
             exclusivePockets.Clear();
             pendingGraph = false;
+            long indexStart = TrafficWindow.Enabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             IndexExistingConnectors();
             unresolvedCenter = false;
             if (scannedAll)
@@ -383,6 +387,7 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 if (fullScanPending && lanes.Length == 0) return;
                 IndexCenters(lanes);
             }
+            if (TrafficWindow.Enabled) Observations.IndexTicks += System.Diagnostics.Stopwatch.GetTimestamp() - indexStart;
             if (touchedCenters.Count > 0) PrepareCenters();
             // New connector entities reach the native graph after this
             // system runs. Retry briefly before evaluating route access.
@@ -433,7 +438,9 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 bool startExit = gate.StartTurnExit || EnsureMissingExits(lane, true);
                 bool endExit = gate.EndTurnExit || EnsureMissingExits(lane, false);
                 drivewaySpans.Clear();
+                long roadsideStart = TrafficWindow.Enabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
                 int roadsideExits = EnsureRoadsideTurns(lane);
+                if (TrafficWindow.Enabled) Observations.RoadsideTicks += System.Diagnostics.Stopwatch.GetTimestamp() - roadsideStart;
                 bool bothEnds = startExit && endExit;
                 bool startReady = startExit && EnsureEntry(lane, true, bothEnds);
                 bool endReady = endExit && EnsureEntry(lane, false, bothEnds);

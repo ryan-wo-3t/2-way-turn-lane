@@ -167,6 +167,68 @@ namespace Twtl.Mod.RoadBuilderIntegration
             return true;
         }
 
+        // A gap beside a driveway is useless if this physical lane ends in
+        // a turn-only pocket. Check the actual outgoing node connections.
+        internal bool TryThroughExit(Entity lane, out Entity crossing, out Entity nextLane)
+        {
+            crossing = nextLane = Entity.Null;
+            if (!StreetLane(lane) || EntityManager.HasComponent<MasterLane>(lane) ||
+                !EntityManager.HasComponent<Owner>(lane) ||
+                (EntityManager.GetComponentData<Game.Net.CarLane>(lane).m_Flags & CarLaneFlags.PublicOnly) != 0)
+                return false;
+            var edge = EntityManager.GetComponentData<Owner>(lane).m_Owner;
+            if (!EntityManager.HasComponent<Game.Net.Edge>(edge)) return false;
+            Entity node = JunctionNode(lane, edge, false);
+            if (!EntityManager.HasBuffer<Game.Net.SubLane>(node) ||
+                !EntityManager.HasBuffer<ConnectedEdge>(node)) return false;
+            var end = EntityManager.GetComponentData<Lane>(lane).m_EndNode;
+            const CarLaneFlags excluded = CarLaneFlags.Forbidden | CarLaneFlags.PublicOnly |
+                CarLaneFlags.Unsafe | CarLaneFlags.SideConnection | CarLaneFlags.Roundabout;
+            foreach (var item in EntityManager.GetBuffer<Game.Net.SubLane>(node, true))
+            {
+                Entity exit = item.m_SubLane;
+                if (!EntityManager.HasComponent<NodeLane>(exit) || !EntityManager.HasComponent<Lane>(exit) ||
+                    !EntityManager.GetComponentData<Lane>(exit).m_StartNode.Equals(end) ||
+                    !EntityManager.HasComponent<Game.Net.CarLane>(exit) || !EntityManager.HasComponent<Curve>(exit) ||
+                    EntityManager.HasComponent<MasterLane>(exit) ||
+                    EntityManager.HasComponent<Deleted>(exit) || EntityManager.HasComponent<Game.Tools.Temp>(exit) ||
+                    !SupportsCars(exit)) continue;
+                var car = EntityManager.GetComponentData<Game.Net.CarLane>(exit);
+                if ((car.m_Flags & (excluded | CarLaneFlags.Forward)) != CarLaneFlags.Forward ||
+                    car.m_BlockageStart <= car.m_BlockageEnd) continue;
+                var destination = EntityManager.GetComponentData<Lane>(exit).m_EndNode;
+                foreach (var link in EntityManager.GetBuffer<ConnectedEdge>(node, true))
+                {
+                    Entity onward = link.m_Edge;
+                    if (onward == edge || onward.Index != destination.GetOwnerIndex() ||
+                        !EntityManager.HasBuffer<Game.Net.SubLane>(onward) ||
+                        EntityManager.HasComponent<Deleted>(onward) || EntityManager.HasComponent<Game.Tools.Temp>(onward))
+                        continue;
+                    nextLane = FindReceivingLane(onward, destination);
+                    if (nextLane == Entity.Null) continue;
+                    crossing = exit;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private Entity FindReceivingLane(Entity edge, PathNode start)
+        {
+            foreach (var item in EntityManager.GetBuffer<Game.Net.SubLane>(edge, true))
+            {
+                Entity lane = item.m_SubLane;
+                if (!EntityManager.HasComponent<Lane>(lane) ||
+                    !EntityManager.GetComponentData<Lane>(lane).m_StartNode.Equals(start) ||
+                    EntityManager.HasComponent<MasterLane>(lane) || ContainsCenter(lane) ||
+                    !StreetLane(lane) || !PublicRoad(lane)) continue;
+                var road = EntityManager.GetComponentData<Game.Net.CarLane>(lane);
+                if ((road.m_Flags & CarLaneFlags.PublicOnly) == 0 &&
+                    road.m_BlockageStart > road.m_BlockageEnd) return lane;
+            }
+            return Entity.Null;
+        }
+
         private Entity JunctionNode(Entity lane, Entity owner, bool atStart)
         {
             var delta = EntityManager.GetComponentData<EdgeLane>(lane).m_EdgeDelta;

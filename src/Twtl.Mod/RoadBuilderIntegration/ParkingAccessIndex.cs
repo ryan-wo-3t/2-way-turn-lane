@@ -12,6 +12,54 @@ namespace Twtl.Mod.RoadBuilderIntegration
 {
     public partial class TurnLanePathSystem
     {
+        // Occupancy and path costs can change every frame. Only the shape
+        // and attachment of the stall affect a generated driveway.
+        private readonly struct ParkingLink
+        {
+            private readonly Entity lane, owner, sourceOwner;
+            private readonly Lane source;
+            private readonly float position;
+            private readonly PathNode middle;
+            private readonly Bezier4x3 curve;
+
+            public ParkingLink(EntityManager manager, Entity parking, LaneConnection link,
+                Entity sourceOwner, in Lane source)
+            {
+                this.sourceOwner = sourceOwner;
+                this.source = source;
+                lane = link.m_StartLane;
+                position = link.m_StartPosition;
+                owner = manager.GetComponentData<Owner>(parking).m_Owner;
+                middle = manager.GetComponentData<Lane>(parking).m_MiddleNode;
+                curve = manager.GetComponentData<Curve>(parking).m_Bezier;
+            }
+
+            public bool Matches(in ParkingLink other) =>
+                sourceOwner == other.sourceOwner &&
+                source.m_StartNode.Equals(other.source.m_StartNode) &&
+                source.m_MiddleNode.Equals(other.source.m_MiddleNode) &&
+                source.m_EndNode.Equals(other.source.m_EndNode) &&
+                lane == other.lane && position.Equals(other.position) && owner == other.owner &&
+                middle.Equals(other.middle) && curve.a.Equals(other.curve.a) &&
+                curve.b.Equals(other.curve.b) && curve.c.Equals(other.curve.c) &&
+                curve.d.Equals(other.curve.d);
+        }
+
+        private bool TryParkingSource(Entity lane, out Entity owner, out bool direct, out Lane path)
+        {
+            owner = Entity.Null;
+            direct = false;
+            path = default;
+            if (!EntityManager.HasComponent<Owner>(lane)) return false;
+            owner = EntityManager.GetComponentData<Owner>(lane).m_Owner;
+            direct = EntityManager.HasComponent<EdgeLane>(lane) &&
+                EntityManager.HasComponent<Game.Net.Edge>(owner);
+            if (direct ? !centerEdges.Contains(owner) : accessNodes.Count == 0) return false;
+            if (!EntityManager.HasComponent<Lane>(lane)) return false;
+            path = EntityManager.GetComponentData<Lane>(lane);
+            return direct || TouchesAccess(path);
+        }
+
         private readonly struct ParkingAccess
         {
             public readonly Entity Parking;
@@ -102,17 +150,9 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 {
                     var access = EntityManager.GetComponentData<LaneConnection>(parking);
                     Entity roadLane = access.m_StartLane;
-                    if (!EntityManager.HasComponent<Owner>(roadLane)) continue;
-                    Entity roadOwner = EntityManager.GetComponentData<Owner>(roadLane).m_Owner;
-                    bool direct = EntityManager.HasComponent<EdgeLane>(roadLane) &&
-                        EntityManager.HasComponent<Game.Net.Edge>(roadOwner);
-                    if (direct ? !centerEdges.Contains(roadOwner) : sidesByTarget.Count == 0) continue;
-                    if (!EntityManager.HasComponent<Lane>(roadLane)) continue;
-                    var sourcePath = EntityManager.GetComponentData<Lane>(roadLane);
-                    if (!direct && !sidesByTarget.ContainsKey(sourcePath.m_StartNode.GetOwnerIndex()) &&
-                        !sidesByTarget.ContainsKey(sourcePath.m_MiddleNode.GetOwnerIndex()) &&
-                        !sidesByTarget.ContainsKey(sourcePath.m_EndNode.GetOwnerIndex())) continue;
-                    parkingLinks[parking] = access;
+                    if (!TryParkingSource(roadLane, out var roadOwner, out var direct, out var sourcePath))
+                        continue;
+                    parkingLinks[parking] = new ParkingLink(EntityManager, parking, access, roadOwner, sourcePath);
                     if (!EntityManager.HasComponent<Game.Net.CarLane>(roadLane) ||
                         !EntityManager.HasComponent<Curve>(roadLane) || !SupportsCars(roadLane) ||
                         !IsBuildingOwned(EntityManager.GetComponentData<Owner>(parking).m_Owner)) continue;

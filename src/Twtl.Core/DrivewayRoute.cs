@@ -5,6 +5,15 @@ namespace Twtl.Core
 {
     public static class DrivewayRoute
     {
+        public const float ShortTurnDistance = 30f;
+
+        // A close curb-side turn is fine when it actually connects to the
+        // receiving lane. Do not ask for a last-second weave across siblings.
+        public static bool NeedsThroughRoute(float remaining, bool leftHandTraffic,
+            bool turnsLeft, bool turnsRight, bool connected) =>
+            remaining >= 0 && remaining <= ShortTurnDistance && !connected &&
+            turnsLeft != turnsRight && (leftHandTraffic ? turnsLeft : turnsRight);
+
         public static bool OpposingQueue(float headingDot, float ahead, float distance) =>
             headingDot < -.6f && ahead >= -2f && distance > 0 && distance <= 30f;
 

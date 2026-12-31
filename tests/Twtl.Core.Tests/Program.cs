@@ -56,6 +56,7 @@ internal static partial class Program
         RunDrivewayTests();
         RunObservationTests();
         RunJunctionTests();
+        RunGridlockTests();
         RunMarkingTests();
         RunRoadValidationTests();
         RunAdmissionTests();

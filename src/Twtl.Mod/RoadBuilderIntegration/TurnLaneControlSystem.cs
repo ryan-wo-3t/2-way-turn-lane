@@ -69,6 +69,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
         {
             base.OnCreate();
             awaitingJunctionRoute = AwaitingJunctionRoute;
+            divertDriver = TryPassBlockedTurn;
+            followsDriver = FollowsOnRoad;
             closure = World.GetOrCreateSystemManaged<TurnLanePathSystem>();
             cityConfiguration = World.GetOrCreateSystemManaged<CityConfigurationSystem>();
             cars = GetEntityQuery(new EntityQueryDesc
@@ -123,8 +125,14 @@ namespace Twtl.Mod.RoadBuilderIntegration
             claims.Clear();
             crossingWait.Clear();
             junctionWait.Clear();
+            gridlock.Clear();
+            gapTicks = 0;
+            turnBlockers.Clear();
+            departureTargets.Clear();
+            gridlockStep = 0;
             closure.NativeTurns.Clear();
             pendingHandoffs.Clear();
+            throughChecks.Clear();
             lastSelected = lastLane = lastChange = Entity.Null;
             requestedSibling = false;
         }
@@ -132,6 +140,13 @@ namespace Twtl.Mod.RoadBuilderIntegration
         private void UpdateTraffic()
         {
             yieldingAtDriveway.Clear();
+            if (++gridlockStep == GridlockInterval)
+            {
+                gridlockStep = 0;
+                turnBlockers.Clear();
+                departureTargets.Clear();
+                gridlock.BeginSample();
+            }
             crossingWait.BeginStep();
             junctionWait.BeginStep(awaitingJunctionRoute);
             if (closure.NativeTurns.Count > 0) ExpireNativeTurns();
@@ -140,10 +155,13 @@ namespace Twtl.Mod.RoadBuilderIntegration
             RecordOccupants();
             CollectCandidates();
             ApplyAdmissions();
+            if (gridlockStep == 0) CheckGridlock();
+            MaintainDrivewayGap();
         }
 
         private void RefreshClaims()
         {
+            if (TrafficWindow.Enabled && throughChecks.Count > 0) ObserveThroughRoutes();
             if (TrafficWindow.Enabled && pendingHandoffs.Count > 0) ObserveHandoffs();
             expired.Clear();
             foreach (var pair in claims)
@@ -295,15 +313,22 @@ namespace Twtl.Mod.RoadBuilderIntegration
             if (hasTurnSpace && EntityManager.HasComponent<TurnLaneRoadsideEntry>(connector))
             {
                 var driveway = EntityManager.GetComponentData<TurnLaneRoadsideEntry>(connector);
-                hasTurnSpace = MatchesDriveway(driveway, connector, navigation, centerIndex);
-                if (hasTurnSpace && driveway.Departing && !committed &&
-                    !CrossingClear(vehicle, driveway.Edge, connector, true))
+                hasTurnSpace = MatchesDriveway(driveway, connector, navigation, centerIndex, out var target);
+                if (hasTurnSpace && driveway.Departing && !committed)
                 {
-                    var waiting = EntityManager.GetComponentData<CarNavigation>(vehicle);
-                    waiting.m_MaxSpeed = 0;
-                    EntityManager.SetComponentData(vehicle, waiting);
-                    if (TrafficWindow.Enabled) closure.Observations.YieldTicks++;
-                    return;
+                    // Route validation above includes the physical lane after the merge.
+                    // Record it before a crossing hold can return early.
+                    if (gridlockStep == 0 && target != Entity.Null && current.m_Lane == driveway.Source &&
+                        current.m_ChangeLane == Entity.Null)
+                        departureTargets[vehicle] = target;
+                    if (!CrossingClear(vehicle, driveway.Edge, connector, true))
+                    {
+                        var waiting = EntityManager.GetComponentData<CarNavigation>(vehicle);
+                        waiting.m_MaxSpeed = 0;
+                        EntityManager.SetComponentData(vehicle, waiting);
+                        if (TrafficWindow.Enabled) closure.Observations.YieldTicks++;
+                        return;
+                    }
                 }
             }
             bool wrongWay = false;
@@ -548,10 +573,14 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 if (candidate.Min > claim.Max || claim.Min > candidate.Max) continue;
                 // Only one vehicle can acquire the entry at a time. Once on
                 // the center, a leader can be followed to the same junction.
-                if (!claim.Entered || !candidate.JunctionTurn ||
-                    !EntityManager.HasComponent<TurnLaneEntry>(candidate.Connector)) return false;
-                limit = FollowingLimit(candidate, claim.Vehicle, limit);
-                if (!(limit > 0)) return false;
+                if (claim.Entered && candidate.JunctionTurn &&
+                    EntityManager.HasComponent<TurnLaneEntry>(candidate.Connector))
+                {
+                    limit = FollowingLimit(candidate, claim.Vehicle, limit);
+                    if (limit > 0) continue;
+                }
+                if (gridlockStep == 0) turnBlockers[candidate.Vehicle] = claim.Vehicle;
+                return false;
             }
             return true;
         }

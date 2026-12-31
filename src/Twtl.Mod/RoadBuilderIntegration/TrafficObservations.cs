@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Colossal.Mathematics;
 using Game;
 using Game.Common;
@@ -11,6 +12,29 @@ namespace Twtl.Mod.RoadBuilderIntegration
 {
     public partial class TurnLaneControlSystem
     {
+        // Only enabled during a diagnostic session. A route request alone
+        // does not prove the vehicle made it across the intersection.
+        private readonly Dictionary<Entity, (Entity Crossing, Entity Onward, Entity Destination, long Until)>
+            throughChecks = new();
+
+        private void ObserveThroughRoutes()
+        {
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            expired.Clear();
+            foreach (var pair in throughChecks)
+            {
+                Entity vehicle = pair.Key;
+                var check = pair.Value;
+                Entity lane = EntityManager.HasComponent<CarCurrentLane>(vehicle)
+                    ? EntityManager.GetComponentData<CarCurrentLane>(vehicle).m_Lane : Entity.Null;
+                if (lane != check.Onward && lane != Entity.Null && now < check.Until) continue;
+                Mod.Log.Info($"[TWTL-RESULT] vehicle={vehicle.Index} crossing={check.Crossing.Index} " +
+                    $"reached={lane == check.Onward} lane={lane.Index} sameTarget={Destination(vehicle) == check.Destination}");
+                expired.Add(vehicle);
+            }
+            foreach (var vehicle in expired) throughChecks.Remove(vehicle);
+        }
+
         // A two-second sample can miss the entire lateral movement. Compare
         // consecutive updates only for the selected vehicle, logging once
         // when it actually transitions from the source street onto the entry.
@@ -65,8 +89,8 @@ namespace Twtl.Mod.RoadBuilderIntegration
                 $"headingDeg={math.degrees(math.acos(math.clamp(alignment, -1f, 1f))):F2}";
         }
 
-        // Record only the selected vehicle's lane roles, without identifiers or
-        // coordinates. A route preview alone does not establish lane occupancy.
+        // Session-local entity indexes let us match the selected driver to a
+        // recovery request. A route preview alone cannot establish occupancy.
         private void ObserveSelectedVehicle()
         {
             Entity vehicle = World.GetExistingSystemManaged<Game.Tools.ToolSystem>()?.selected ?? Entity.Null;
@@ -92,7 +116,15 @@ namespace Twtl.Mod.RoadBuilderIntegration
             float limit = EntityManager.GetComponentData<CarNavigation>(vehicle).m_MaxSpeed;
             Mod.Log.Info($"[TWTL-SELECTED] lane={LaneRole(current.m_Lane)} listed={Membership(current.m_Lane)} " +
                 $"changingTo={LaneRole(current.m_ChangeLane)} listedThere={Membership(current.m_ChangeLane)} " +
-                $"speed={speed:F2} maxSpeed={limit:F2} action={action} next={route}");
+                $"speed={speed:F2} maxSpeed={limit:F2} action={action} next={route} " +
+                $"vehicle={vehicle.Index} blocker={SelectedBlocker(vehicle).Index}");
+
+            Entity SelectedBlocker(Entity car)
+            {
+                if (turnBlockers.TryGetValue(car, out var other)) return Tractor(other);
+                return EntityManager.HasComponent<Blocker>(car)
+                    ? Tractor(EntityManager.GetComponentData<Blocker>(car).m_Blocker) : Entity.Null;
+            }
 
             string Membership(Entity lane)
             {
@@ -101,6 +133,30 @@ namespace Twtl.Mod.RoadBuilderIntegration
                     if (item.m_LaneObject == vehicle) return "yes";
                 return "no";
             }
+        }
+
+        // Once per sustained wait. A terminal queue can extend back into
+        // a merge even when CS2 reports no circular chain of blockers.
+        private void ObserveWait(Entity root, Entity vehicle, Entity blocker, bool merge,
+            DynamicBuffer<CarNavigationLane> nav)
+        {
+            var current = EntityManager.GetComponentData<CarCurrentLane>(vehicle);
+            var lane = current.m_Lane;
+            var next = nav[0];
+            var flags = EntityManager.HasComponent<Car>(vehicle)
+                ? EntityManager.GetComponentData<Car>(vehicle).m_Flags : default;
+            bool road = closure.PublicRoad(lane) && !closure.ContainsCenter(lane);
+            float length = EntityManager.HasComponent<Curve>(lane)
+                ? EntityManager.GetComponentData<Curve>(lane).m_Length : 0f;
+            VehicleSize(vehicle, out float front, out float rear);
+            departureTargets.TryGetValue(vehicle, out var target);
+            Mod.Log.Info($"[TWTL-WAIT] root={root.Index} vehicle={vehicle.Index} blocker={blocker.Index} " +
+                $"merge={merge} departureTarget={target.Index} lane={LaneRole(lane)}:{lane.Index} " +
+                $"next={LaneRole(next.m_Lane)}:{next.m_Lane.Index} " +
+                $"at={current.m_CurvePosition.x:F3} branch={current.m_CurvePosition.z:F3} target={next.m_CurvePosition.x:F3} " +
+                $"length={length:F1} front={front:F1} rear={rear:F1} car={flags} current={current.m_LaneFlags} " +
+                $"step={next.m_Flags} through={road && closure.TryThroughExit(lane, out _, out _)} " +
+                $"skippable={road && CanSkipTurn(lane, current.m_CurvePosition.z, nav)}");
         }
 
         private string DescribeRoute(DynamicBuffer<CarNavigationLane> nav)

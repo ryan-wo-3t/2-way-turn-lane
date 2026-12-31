@@ -145,6 +145,36 @@ With two active roads, compare `graphPasses` with `fullPasses` during a pathfind
 3. A temporarily empty route on the same connector must preserve the retry count. Once navigation returns, expect one `ReacquireLane` if the entry remains invalid for 240 consecutive stopped updates. Check whether the car leaves the connector and resumes its trip. CS2 chooses the new route. A repeated request or a disappearing car is not evidence of a successful recovery.
 4. Check a red light, a same-direction pocket queue, opposing traffic and a short driveway hold. None should trigger this recovery while the junction route is valid. Check the car behind the queue independently.
 
+### Blocked merge at a freight driveway
+
+1. Use a test copy with an outbound truck waiting in the center lane and a stationary queue covering its merge. Record the lead truck, cargo, destination and available space beyond the driveway. Check that the same obstruction survives reloading before attributing any change to the mod.
+2. Run at 1× without deleting vehicles or editing roads. Follow `vehicle` and `blocker` in `TWTL-WAIT`, since multiple queues can share a blocker. Match the session-local vehicle index in `TWTL-SELECTED` to any `TWTL-GRIDLOCK` request. A closed loop requires 32 consecutive samples. A blocked merge without a confirmed loop requires 64. Samples are 16 controller updates apart.
+   On Fairview Street, check the car covering the merge, the angled van ahead and the lead semi waiting to enter the terminal. The van can occupy a neighbouring lane. The lead vehicle must be in the lane receiving the merge.
+3. Check that only one eligible driver passes the blocked turn, keeps its cargo and destination, and takes a new route. Verify the center vehicle actually merges and the queue advances. Record requests, vehicle movement and queue clearance separately.
+4. Repeat with a moving queue, an occupied lane ahead and a turn-only lane. No diversion should occur in those cases. Exit without saving.
+
+### Fairview queue before center entry
+
+1. On the test copy, find a stopped vehicle still on the cargo terminal driveway. Its next steps should be `fromProperty > center > merge > road`. Check that the vehicle is waiting before the crossing and the center can be empty.
+2. In `TWTL-WAIT`, match the driveway vehicle's `departureTarget` to the first blocker's physical road lane. The vehicle may also appear in a longer chain with another root. At 1× follow the stopped drivers to the lead turn. Without a closed loop, require 64 uninterrupted samples and a clear legal path ahead before diverting that driver.
+3. Confirm the driveway vehicle keeps its route, enters the center when safe and merges into the closest travel lane. Verify that the diverted driver continues with its load and destination. An onward route request alone does not confirm movement.
+4. Repeat with ordinary crossing traffic or a moving queue. Neither should cause an open-queue diversion. Exit without saving.
+5. Check a second entrance to the same terminal farther along the lane. If a stopped driver there blocks the first driver's straight route, verify that the front driver clears first. Moving traffic, another destination or a change in the original driveway blocker must not count toward the same uninterrupted wait.
+
+### Straight route past the junction
+
+1. At Fairview, follow the queue to the semi stopped about 4 m before its turn with 12.7 m to the junction beyond it. Its 21.4 m length plus clearance and routing margin require about 26.4 m of free lane **after** the junction. Verify it waits if the crossing or receiving space is occupied.
+2. When space opens, match the truck in `TWTL-THROUGH` with `reason=gridlock` to the selected vehicle. Check that it respects the signal, clears the crosswalk and continues towards its original destination. Follow the outgoing van from the driveway through the center and into the nearest lane.
+3. On a multilane road, follow a departing vehicle with a curb-side turn within 30 m of its merge. Where that turn needs another lane, look for `reason=shortTurn`. Verify the vehicle merges into the nearest lane and proceeds through the junction without cutting across lanes. Check the new route continues to the original destination.
+4. Repeat with a turn directly connected to the nearest lane, a turn beyond 30 m and a junction without a legal straight connection. None should force a through route. Mirror the turn direction in left-hand traffic.
+5. Match each `TWTL-THROUGH` request to `TWTL-RESULT` by vehicle and crossing. Verify `reached=True`, the expected onward lane and `sameTarget=True`. A missing vehicle or two-minute timeout is inconclusive. Check the animation separately.
+6. If the first truck stops at the next entrance and blocks the receiving lane, check its destination and blocker. Only a stopped turner heading to the same terminal may be diverted after a fresh wait. Verify it drives forward and the original queue advances. Do not count a route request or the cab crossing the junction as clearance.
+
+### Parking and frame times
+
+1. Load the same test save at 1×. Keep the camera on Fairview and record five 30-second windows after warmup. Compare `parkingChanges`, `fullPasses`, `graphMs`, `maxGraphMs` and the CPU frame graph. Record any road edits separately.
+2. Stall availability alone should leave the driveway intact. Check that changing a stall’s access lane, owner or geometry still updates the affected turn. Verify both direct and indirect access, including a nearby street with no shared center.
+
 ### Brookside regression
 
 1. On a test copy, place the 184 m layout and check both short junction turns. Select the vehicle itself for route inspection. A route must not hook back through the center to the opposite intersection. Confirm that the vehicle moves, ordinary traffic does not clip through it and adjacent segments stay separate.
